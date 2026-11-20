@@ -13,8 +13,8 @@ public struct DynamicIslandContainerView: View {
     @ObservedObject var controller: DynamicIslandPanelController
     @ObservedObject var policyGate: SafetyPolicyGate = .shared
     @ObservedObject var activationEngine: VoiceActivationEngine = .shared
-    @StateObject private var viewModel = MainViewModel()
-    @StateObject private var voiceService = VoiceService()
+    @ObservedObject private var viewModel: MainViewModel = .shared
+    @ObservedObject private var voiceService: VoiceService = .shared
     
     @State private var textInput: String = ""
     @State private var isEditingArguments: Bool = false
@@ -475,15 +475,9 @@ public struct DynamicIslandContainerView: View {
     
     private func toggleVoiceRecording() {
         if isVoiceRecording {
-            voiceService.stopRecording()
-            let transcript = voiceService.recognizedText
-            if !transcript.isEmpty {
-                Task {
-                    await viewModel.processVoiceInput(transcript)
-                }
-            }
+            activationEngine.concludeCommandRecording()
         } else {
-            voiceService.startRecording()
+            activationEngine.beginCommandRecording()
         }
     }
     
@@ -491,9 +485,7 @@ public struct DynamicIslandContainerView: View {
         let trimmed = textInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         textInput = ""
-        Task {
-            await viewModel.processVoiceInput(trimmed)
-        }
+        viewModel.processVoiceInput(trimmed)
     }
     
     private func setupVoiceBinding() {

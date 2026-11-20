@@ -53,6 +53,11 @@ public final class MenuBarExtraController: NSObject {
         toggleItem.target = self
         menu.addItem(toggleItem)
         
+        let dashboardItem = NSMenuItem(title: "Open Dashboard & Tasks...", action: #selector(openDashboardWindow), keyEquivalent: "d")
+        dashboardItem.keyEquivalentModifierMask = [.command]
+        dashboardItem.target = self
+        menu.addItem(dashboardItem)
+        
         let wakeWordEnabled = VoiceActivationEngine.shared.isWakeWordEnabled
         let kw = VoiceActivationEngine.shared.wakeDetector.config.activeKeyword
         let kwDisplay = kw == "HEY NEXUS" ? "Hey Nexus" : (kw == "NEXUS" ? "Nexus" : "Dhuli")
@@ -109,6 +114,10 @@ public final class MenuBarExtraController: NSObject {
     
     @objc private func toggleMute() {
         VoiceActivationEngine.shared.toggleMute()
+    }
+    
+    @objc private func openDashboardWindow() {
+        DashboardWindowController.shared.show()
     }
     
     @objc private func openSettingsWindow() {

@@ -9,8 +9,8 @@ import SwiftUI
 
 struct DashboardView: View {
     
-    @StateObject private var voiceService = VoiceService()
-    @StateObject private var viewModel = MainViewModel()
+    @ObservedObject private var voiceService: VoiceService = .shared
+    @ObservedObject private var viewModel: MainViewModel = .shared
     @ObservedObject private var themeManager = ThemeManager.shared
     @ObservedObject private var policyGate = SafetyPolicyGate.shared
     @State private var showSettingsSheet: Bool = false
