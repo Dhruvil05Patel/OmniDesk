@@ -1,0 +1,117 @@
+//
+//  AudioStabilityAndLifecycleTests.swift
+//  OmniDeskTests
+//
+//  Created by Dhruvil Patel on 20/11/26.
+//
+
+import XCTest
+import AppKit
+@testable import OmniDesk
+
+final class AudioStabilityAndLifecycleTests: XCTestCase {
+
+    // MARK: - 1. Audio Resampling & Ring Buffer Ingestion Tests
+    
+    func testAudioRingBufferDownsampledIngestion() {
+        let ringBuffer = AudioRingBuffer(sampleRate: 16000.0, windowDuration: 2.0)
+        XCTAssertEqual(ringBuffer.capacity, 32000)
+        
+        // Simulate hardware 48kHz PCM buffer of 4800 samples (100ms)
+        let count48k = 4800
+        var samples48k = [Float](repeating: 0.0, count: count48k)
+        for i in 0..<count48k {
+            samples48k[i] = sin(Float(i) * 0.1) * 0.5
+        }
+        
+        // Apply downsampling logic identical to VoiceService:
+        // Hardware 48,000Hz -> Target 16,000Hz (downsample ratio = 3)
+        let ratio = 48000.0 / 16000.0
+        let targetCount = Int(Double(count48k) / ratio)
+        var resampled16k = [Float](repeating: 0.0, count: targetCount)
+        for i in 0..<targetCount {
+            let srcIndex = min(Int(Double(i) * ratio), count48k - 1)
+            resampled16k[i] = samples48k[srcIndex]
+        }
+        
+        XCTAssertEqual(targetCount, 1600, "100ms of 48kHz audio must resample to exactly 1600 samples at 16kHz.")
+        
+        // Append to AudioRingBuffer
+        ringBuffer.append(samples: resampled16k)
+        
+        // Read recent 1600 samples
+        let recent = ringBuffer.readRecent(count: 1600)
+        XCTAssertEqual(recent.count, 1600)
+        XCTAssertEqual(recent[0], resampled16k[0], accuracy: 0.0001)
+        XCTAssertEqual(recent[1599], resampled16k[1599], accuracy: 0.0001)
+    }
+
+    // MARK: - 2. Wall-Clock Silence Detection Math Tests
+    
+    @MainActor
+    func testVoiceActivationEngineWallClockSilenceDetection() {
+        let engine = VoiceActivationEngine.shared
+        
+        // Level > 0.05 indicates active speech
+        engine.evaluateSpeechEnergy(level: 0.25)
+        XCTAssertEqual(engine.currentSilenceDuration, 0.0, "Active speech must reset silence duration to 0.0.")
+        
+        // Simulating silence immediately after speech
+        engine.evaluateSpeechEnergy(level: 0.01)
+        XCTAssertGreaterThanOrEqual(engine.currentSilenceDuration, 0.0)
+        XCTAssertLessThan(engine.currentSilenceDuration, 0.1, "Immediate silence should measure near 0 seconds.")
+        
+        // Subsequent active speech should immediately reset again
+        engine.evaluateSpeechEnergy(level: 0.40)
+        XCTAssertEqual(engine.currentSilenceDuration, 0.0, "Subsequent speech must immediately reset silence duration.")
+    }
+
+    // MARK: - 3. MainViewModel Singleton Callback Stability Tests
+    
+    @MainActor
+    func testMainViewModelCallbackPersistence() {
+        let engine = VoiceActivationEngine.shared
+        let viewModel = MainViewModel.shared
+        
+        // Verify onCommandCaptured is wired
+        XCTAssertNotNil(engine.onCommandCaptured, "VoiceActivationEngine.onCommandCaptured must be wired to MainViewModel.")
+        
+        // Simulate a secondary view observing MainViewModel.shared
+        let observerVM: MainViewModel = .shared
+        XCTAssertTrue(viewModel === observerVM, "MainViewModel must be a strict singleton across views.")
+        
+        // Ensure callback remains intact
+        XCTAssertNotNil(engine.onCommandCaptured)
+    }
+
+    // MARK: - 4. Dashboard Window Controller Tests
+    
+    @MainActor
+    func testDashboardWindowControllerPropertiesAndShow() {
+        let controller = DashboardWindowController.shared
+        XCTAssertNotNil(controller.window, "DashboardWindowController must have a valid window.")
+        
+        guard let window = controller.window else {
+            XCTFail("Window was unexpectedly nil")
+            return
+        }
+        XCTAssertEqual(window.title, "OmniDesk Dashboard")
+        XCTAssertEqual(window.minSize.width, 540)
+        XCTAssertEqual(window.minSize.height, 620)
+        XCTAssertFalse(window.isReleasedWhenClosed)
+        
+        // Calling show() should center and make key without crashing
+        controller.show()
+        XCTAssertTrue(window.isVisible, "Window must be visible after calling show().")
+    }
+
+    // MARK: - 5. VoiceService Singleton Enforcement Tests
+    
+    @MainActor
+    func testVoiceServiceSingletonProperties() {
+        let service = VoiceService.shared
+        XCTAssertNotNil(service, "VoiceService.shared must be non-nil.")
+        XCTAssertEqual(service.state, .idle)
+        XCTAssertEqual(service.recognizedText, "")
+    }
+}

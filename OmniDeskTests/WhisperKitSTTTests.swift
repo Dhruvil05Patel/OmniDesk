@@ -99,6 +99,7 @@ final class WhisperKitSTTTests: XCTestCase {
 
     // MARK: - WhisperKitEngine Inference Tests
 
+    @MainActor
     func testWhisperKitEnginePreparationAndAvailability() async throws {
         let engine = WhisperKitEngine.shared
         XCTAssertTrue(engine.isAvailable)
@@ -108,6 +109,7 @@ final class WhisperKitSTTTests: XCTestCase {
         XCTAssertTrue(engine.isAvailable)
     }
 
+    @MainActor
     func testWhisperKitEngineRejectsShortOrSilentAudio() async throws {
         let engine = WhisperKitEngine.shared
         
@@ -122,6 +124,7 @@ final class WhisperKitSTTTests: XCTestCase {
         XCTAssertEqual(resultSilent, "", "Pure silence audio should return an empty string.")
     }
 
+    @MainActor
     func testWhisperKitEngineMultilingualDecoding() async throws {
         let engine = WhisperKitEngine.shared
         
