@@ -60,6 +60,7 @@ public final class VoiceActivationEngine: ObservableObject {
     // Command Capture State
     private var commandRecordingStartTime: Date?
     private var silenceDuration: TimeInterval = 0.0
+    private var lastSpeechDetectedTime: Date?
     private let maxCommandDuration: TimeInterval = 10.0
     private let silenceCutoffThreshold: TimeInterval = 1.2
     private var hasDetectedSpeech: Bool = false
@@ -124,7 +125,20 @@ public final class VoiceActivationEngine: ObservableObject {
                 if !transcript.isEmpty {
                     self.lastCapturedCommand = transcript
                     self.hasDetectedSpeech = true
+                    self.lastSpeechDetectedTime = Date()
                     self.silenceDuration = 0.0 // Reset silence counter when text is actively updating
+                }
+            }
+            .store(in: &cancellables)
+            
+        // Forward voice service permission state
+        voiceService.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] voiceState in
+                guard let self = self else { return }
+                if case .permissionDenied(let reason) = voiceState {
+                    print("⚠️ [VoiceActivationEngine] Permission denied: \(reason)")
+                    self.transition(to: .muted)
                 }
             }
             .store(in: &cancellables)
@@ -290,6 +304,7 @@ public final class VoiceActivationEngine: ObservableObject {
         
         lastCapturedCommand = ""
         hasDetectedSpeech = false
+        lastSpeechDetectedTime = nil
         silenceDuration = 0.0
         commandRecordingStartTime = Date()
         transition(to: .recording)
@@ -304,13 +319,18 @@ public final class VoiceActivationEngine: ObservableObject {
         }
     }
     
-    private func evaluateSpeechEnergy(level: Float) {
+    internal func evaluateSpeechEnergy(level: Float) {
         if level > 0.05 {
             hasDetectedSpeech = true
+            lastSpeechDetectedTime = Date()
             silenceDuration = 0.0
-        } else {
-            silenceDuration += 0.05
+        } else if let lastSpeech = lastSpeechDetectedTime {
+            silenceDuration = Date().timeIntervalSince(lastSpeech)
         }
+    }
+    
+    internal var currentSilenceDuration: TimeInterval {
+        silenceDuration
     }
     
     private func checkRecordingTimeout() {

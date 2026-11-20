@@ -18,7 +18,9 @@ enum AssistantStatus: Equatable {
 }
 
 @MainActor
-class MainViewModel: ObservableObject {
+public final class MainViewModel: ObservableObject {
+    
+    public static let shared = MainViewModel()
     
     private let storageKey = "omni_saved_tasks_v1"
     
@@ -32,7 +34,7 @@ class MainViewModel: ObservableObject {
     
     private let aiService = AIService()
     
-    init() {
+    public init() {
         self.tasks = Self.loadStoredTasks()
         setupVoiceActivationEngine()
         setupSafetyGateVoiceBridge()

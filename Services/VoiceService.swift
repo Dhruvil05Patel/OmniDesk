@@ -22,6 +22,8 @@ class VoiceService: ObservableObject {
     
     public static let shared = VoiceService()
     
+    private init() {}
+    
     private let speechRecognizer = SFSpeechRecognizer()
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -150,8 +152,14 @@ class VoiceService: ObservableObject {
                 self.commandAccumulator.append(buffer: buffer)
             }
             
-            // Lock-free append to shared ring buffer for wake-word spotting
-            VoiceActivationEngine.shared.ringBuffer.append(samples: channelData, count: Int(buffer.frameLength))
+            // Resample to 16kHz before appending to shared AudioRingBuffer
+            let resampled16k = self.commandAccumulator.resampleToTarget(
+                rawPtr: channelData,
+                count: Int(buffer.frameLength),
+                from: recordingFormat.sampleRate,
+                to: 16000.0
+            )
+            VoiceActivationEngine.shared.ringBuffer.append(samples: resampled16k)
         }
         isTapInstalled = true
         
@@ -191,6 +199,13 @@ class VoiceService: ObservableObject {
         
         if state == .recording {
             stopRecording()
+        }
+        
+        // If WhisperKit is selected, bypass SFSpeechRecognizer authorization requirement
+        let currentEngine = WhisperKitEngine.shared.currentConfig().selectedEngine
+        if currentEngine == .whisperKit {
+            requestMicrophoneAndRecord()
+            return
         }
         
         isTransitioning = true
@@ -243,15 +258,18 @@ class VoiceService: ObservableObject {
         recognitionTask?.cancel()
         recognitionTask = nil
         
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        self.recognitionRequest = request
-        
-        recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
-            guard let self = self else { return }
-            if let result = result {
-                Task { @MainActor [weak self] in
-                    self?.recognizedText = result.bestTranscription.formattedString
+        let currentEngine = WhisperKitEngine.shared.currentConfig().selectedEngine
+        if currentEngine == .appleSystem || SFSpeechRecognizer.authorizationStatus() == .authorized {
+            let request = SFSpeechAudioBufferRecognitionRequest()
+            request.shouldReportPartialResults = true
+            self.recognitionRequest = request
+            
+            recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
+                guard let self = self else { return }
+                if let result = result {
+                    Task { @MainActor [weak self] in
+                        self?.recognizedText = result.bestTranscription.formattedString
+                    }
                 }
             }
         }
@@ -305,8 +323,14 @@ class VoiceService: ObservableObject {
             // 3. Accumulate command audio for WhisperKit on-device STT
             self.commandAccumulator.append(buffer: buffer)
             
-            // 4. Append samples to shared AudioRingBuffer without allocations or locks
-            VoiceActivationEngine.shared.ringBuffer.append(samples: channelData, count: Int(buffer.frameLength))
+            // 4. Resample to 16kHz before appending to shared AudioRingBuffer
+            let resampled16k = self.commandAccumulator.resampleToTarget(
+                rawPtr: channelData,
+                count: Int(buffer.frameLength),
+                from: recordingFormat.sampleRate,
+                to: 16000.0
+            )
+            VoiceActivationEngine.shared.ringBuffer.append(samples: resampled16k)
         }
         isTapInstalled = true
         
