@@ -111,7 +111,106 @@ final class AudioStabilityAndLifecycleTests: XCTestCase {
     func testVoiceServiceSingletonProperties() {
         let service = VoiceService.shared
         XCTAssertNotNil(service, "VoiceService.shared must be non-nil.")
-        XCTAssertEqual(service.state, .idle)
         XCTAssertEqual(service.recognizedText, "")
+    }
+    
+    // MARK: - 6. CoreAudio AEC Safe Defaults & Toggle Tests
+    
+    func testTTSVoiceConfigDefaultsToSafeEchoLock() {
+        let defaults = TTSVoiceConfig.default
+        XCTAssertFalse(defaults.isEchoCancellationEnabled, "Hardware VoiceProcessingIO AEC should default to false to prevent unrequested downlink I/O faults.")
+        XCTAssertTrue(defaults.isVoiceFeedbackEnabled)
+    }
+    
+    @MainActor
+    func testVoiceServiceSafeAECWhenEngineStopped() {
+        let service = VoiceService.shared
+        service.setEchoCancellationEnabled(true)
+        service.setEchoCancellationEnabled(false)
+        XCTAssertEqual(service.state, .idle)
+    }
+    
+    // MARK: - 7. STT Default & Stub Fallback Readiness Tests
+    
+    @MainActor
+    func testWhisperKitConfigDefaultsAndSafeFallbackAvailability() {
+        let defaults = WhisperKitConfig.default
+        XCTAssertEqual(defaults.selectedEngine, .appleSystem, "Default STT engine should be .appleSystem until local Whisper weights are bundled.")
+        XCTAssertTrue(defaults.fallbackToSystemSpeech)
+        XCTAssertFalse(WhisperKitEngine.shared.hasModelWeightsLoaded)
+    }
+    
+    // MARK: - 8. VoiceActivationEngine Permission Error Transition Tests
+    
+    @MainActor
+    func testVoiceActivationEngineTransitionsToErrorOnPermissionDenied() async {
+        let engine = VoiceActivationEngine.shared
+        let voiceService = VoiceService.shared
+        let originalVoiceState = voiceService.state
+        let originalEngineState = engine.state
+        
+        defer {
+            voiceService.state = originalVoiceState
+            engine.transition(to: originalEngineState == .muted ? .listening : originalEngineState)
+        }
+        
+        voiceService.state = .permissionDenied("Microphone access denied for test")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        
+        XCTAssertEqual(engine.state, .error("Microphone access denied for test"))
+        XCTAssertEqual(engine.lastErrorMessage, "Microphone access denied for test")
+        XCTAssertFalse(engine.isMuted, "Permission errors must not desynchronize isMuted toggle state.")
+    }
+    
+    // MARK: - 9. Dynamic Island Panel Appearance & Height Bounds Tests
+    
+    @MainActor
+    func testDynamicIslandPanelAppearanceAndHeightBounds() {
+        let controller = DynamicIslandPanelController.shared
+        controller.start()
+        
+        guard let panel = controller.activePanel else {
+            XCTFail("DynamicIslandPanelController activePanel should exist after start().")
+            return
+        }
+        
+        XCTAssertEqual(panel.appearance?.name, .darkAqua, "Dynamic Island panel must enforce darkAqua appearance.")
+        XCTAssertEqual(panel.level, .floating, "Dynamic Island panel should use .floating level so Settings/Dashboard windows can rise cleanly.")
+        
+        controller.updateExpandedHeight(999.0)
+        XCTAssertLessThanOrEqual(controller.expandedContentHeight, 460.0)
+        
+        controller.updateExpandedHeight(50.0)
+        XCTAssertGreaterThanOrEqual(controller.expandedContentHeight, 140.0)
+        
+        controller.updateExpandedHeight(176.0)
+        controller.setExpanded(false)
+    }
+    
+    // MARK: - 10. Window Appearance Synchronization Tests
+    
+    @MainActor
+    func testSettingsAndDashboardWindowThemeSync() {
+        let themeManager = ThemeManager.shared
+        let previousTheme = themeManager.currentTheme
+        defer { themeManager.setTheme(previousTheme) }
+        
+        let settingsController = SettingsWindowController.shared
+        let dashboardController = DashboardWindowController.shared
+        
+        themeManager.setTheme(.dark)
+        XCTAssertEqual(NSApp.appearance?.name, .darkAqua)
+        settingsController.show()
+        XCTAssertEqual(settingsController.window?.appearance?.name, .darkAqua)
+        dashboardController.show()
+        XCTAssertEqual(dashboardController.window?.appearance?.name, .darkAqua)
+        
+        themeManager.setTheme(.light)
+        XCTAssertEqual(NSApp.appearance?.name, .aqua)
+        XCTAssertEqual(settingsController.window?.appearance?.name, .aqua)
+        XCTAssertEqual(dashboardController.window?.appearance?.name, .aqua)
+        
+        settingsController.window?.close()
+        dashboardController.window?.close()
     }
 }
