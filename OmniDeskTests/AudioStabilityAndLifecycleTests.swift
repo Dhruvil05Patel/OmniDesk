@@ -125,6 +125,19 @@ final class AudioStabilityAndLifecycleTests: XCTestCase {
     @MainActor
     func testVoiceServiceSafeAECWhenEngineStopped() {
         let service = VoiceService.shared
+        let activation = VoiceActivationEngine.shared
+        let wasWakeWordEnabled = activation.isWakeWordEnabled
+        
+        defer {
+            if wasWakeWordEnabled {
+                activation.startBackgroundWakeWordListening()
+            }
+        }
+        
+        service.stopRecording()
+        service.stopIdleListening()
+        XCTAssertEqual(service.state, .idle)
+        
         service.setEchoCancellationEnabled(true)
         service.setEchoCancellationEnabled(false)
         XCTAssertEqual(service.state, .idle)
@@ -162,20 +175,37 @@ final class AudioStabilityAndLifecycleTests: XCTestCase {
         XCTAssertFalse(engine.isMuted, "Permission errors must not desynchronize isMuted toggle state.")
     }
     
-    // MARK: - 9. Dynamic Island Panel Appearance & Height Bounds Tests
+    // MARK: - 9. Dynamic Island Panel Notch Geometry, Hover & Bounds Tests
     
     @MainActor
     func testDynamicIslandPanelAppearanceAndHeightBounds() {
         let controller = DynamicIslandPanelController.shared
         controller.start()
+        defer { controller.setExpanded(false, reason: .collapsed) }
         
         guard let panel = controller.activePanel else {
             XCTFail("DynamicIslandPanelController activePanel should exist after start().")
             return
         }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            XCTFail("Expected active NSScreen for panel placement check.")
+            return
+        }
         
         XCTAssertEqual(panel.appearance?.name, .darkAqua, "Dynamic Island panel must enforce darkAqua appearance.")
-        XCTAssertEqual(panel.level, .floating, "Dynamic Island panel should use .floating level so Settings/Dashboard windows can rise cleanly.")
+        XCTAssertGreaterThanOrEqual(panel.level.rawValue, NSWindow.Level.statusBar.rawValue, "Dynamic Island panel should sit at menu-bar/notch bezel level.")
+        
+        controller.setExpanded(false, reason: .collapsed)
+        controller.repositionPanel(animated: false)
+        XCTAssertEqual(panel.frame.maxY, screen.frame.maxY, accuracy: 2.0, "Collapsed Dynamic Island must live flush against the top screen bezel.")
+        
+        controller.setExpanded(true, reason: .hover)
+        XCTAssertEqual(controller.expansionReason, .hover)
+        controller.repositionPanel(animated: false)
+        XCTAssertEqual(panel.frame.maxY, screen.frame.maxY, accuracy: 2.0, "Expanded Dynamic Island must pop out downward directly from the top bezel.")
+        
+        controller.pinExpansion()
+        XCTAssertEqual(controller.expansionReason, .pinned, "User interaction should pin hover-expanded panel.")
         
         controller.updateExpandedHeight(999.0)
         XCTAssertLessThanOrEqual(controller.expandedContentHeight, 460.0)
@@ -184,10 +214,28 @@ final class AudioStabilityAndLifecycleTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(controller.expandedContentHeight, 140.0)
         
         controller.updateExpandedHeight(176.0)
-        controller.setExpanded(false)
+        controller.setExpanded(false, reason: .collapsed)
     }
     
-    // MARK: - 10. Window Appearance Synchronization Tests
+    // MARK: - 10. Settings Window Non-Zero Content Frame Tests
+    
+    @MainActor
+    func testSettingsWindowControllerNonZeroContentFrame() {
+        let controller = SettingsWindowController.shared
+        defer { controller.window?.close() }
+        
+        controller.show()
+        guard let window = controller.window else {
+            XCTFail("SettingsWindowController window should exist.")
+            return
+        }
+        
+        XCTAssertGreaterThanOrEqual(window.frame.width, 440.0, "Settings window width must hold full SettingsView cards.")
+        XCTAssertGreaterThanOrEqual(window.frame.height, 480.0, "Settings window must not collapse to titlebar-only height.")
+        XCTAssertGreaterThanOrEqual(window.contentView?.frame.height ?? 0.0, 440.0, "SettingsView ScrollView must retain non-zero height.")
+    }
+    
+    // MARK: - 11. Window Appearance Synchronization Tests
     
     @MainActor
     func testSettingsAndDashboardWindowThemeSync() {
