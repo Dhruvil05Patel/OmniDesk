@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     
     func applicationWillTerminate(_ notification: Notification) {
+        DynamicIslandPanelController.shared.stop()
         VoiceActivationEngine.shared.concludeCommandRecording()
         SafetyPolicyGate.shared.abortAllPendingRequests()
         GlobalHotKeyManager.shared.unregister()

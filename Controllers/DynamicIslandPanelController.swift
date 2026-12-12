@@ -30,14 +30,49 @@ public extension NSScreen {
     }
 }
 
-/// Hosting view that delivers pointer clicks immediately on first click without requiring prior window focus.
+/// Hosting view that delivers pointer clicks on first mouse and forwards local mouse tracking events.
 final class InteractiveIslandHostingView<Content: View>: NSHostingView<Content> {
+    var onHoverStateChanged: ((Bool) -> Void)?
+    private var trackingArea: NSTrackingArea?
+    
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         return true
     }
+    
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+    
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onHoverStateChanged?(true)
+    }
+    
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onHoverStateChanged?(false)
+    }
 }
 
-/// Custom borderless NSPanel that floats at status/floating level, enforces dark HUD appearance, and activates cleanly on click.
+/// Describes how the Dynamic Island was expanded so hover-away auto-collapse preserves user-pinned sessions.
+public enum IslandExpansionReason: Equatable, Sendable {
+    case collapsed
+    case hover
+    case pinned
+}
+
+/// Custom borderless NSPanel living inside the menu-bar/notch layer with dark HUD appearance and click activation.
 final class DynamicIslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -54,7 +89,8 @@ final class DynamicIslandPanel: NSPanel {
         self.backgroundColor = .clear
         self.hasShadow = false
         self.appearance = NSAppearance(named: .darkAqua)
-        self.level = .floating
+        // Float at menu-bar/notch bezel level (CGWindowLevelForKey(.mainMenuWindow) + 3 == 27)
+        self.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         self.isMovable = false
         self.isMovableByWindowBackground = false
@@ -65,6 +101,7 @@ final class DynamicIslandPanel: NSPanel {
     
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown {
+            DynamicIslandPanelController.shared.pinExpansion()
             if !NSApp.isActive {
                 NSApp.activate(ignoringOtherApps: true)
             }
@@ -76,19 +113,27 @@ final class DynamicIslandPanel: NSPanel {
     }
 }
 
-/// Central controller managing the Dynamic Island NSPanel, notch detection, and expansion transitions.
+/// Central controller managing the Dynamic Island NSPanel, notch geometry, hover pop-out, and expansion transitions.
 @MainActor
 public final class DynamicIslandPanelController: NSObject, ObservableObject, NSWindowDelegate {
     
     public static let shared = DynamicIslandPanelController()
     
     @Published public private(set) var isExpanded: Bool = false
+    @Published public private(set) var expansionReason: IslandExpansionReason = .collapsed
     @Published public private(set) var hasNotch: Bool = false
     @Published public private(set) var activeNotchRect: NSRect = .zero
     @Published public private(set) var expandedContentHeight: CGFloat = 176
+    @Published public private(set) var expandedContentWidth: CGFloat = 440
+    @Published public private(set) var isCommandInputActive: Bool = false
+    @Published public private(set) var isCursorInsideNotch: Bool = false
     
     private var panel: DynamicIslandPanel?
     private var cancellables = Set<AnyCancellable>()
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var hoverExpandWorkItem: DispatchWorkItem?
+    private var hoverCollapseWorkItem: DispatchWorkItem?
     
     internal var activePanel: NSPanel? {
         panel
@@ -105,30 +150,59 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         
         let hasNotch = targetScreen.hasHardwareNotch
         self.hasNotch = hasNotch
+        if let rect = targetScreen.notchRect {
+            self.activeNotchRect = rect
+        }
         
-        let notchW = targetScreen.notchRect?.width ?? 180
-        let initialWidth: CGFloat = hasNotch ? max(260, notchW + 130) : 200
-        let initialHeight: CGFloat = hasNotch ? max(34, targetScreen.notchRect?.height ?? 34) : 34
-        let initialRect = calculateFrame(width: initialWidth, height: initialHeight, on: targetScreen)
+        let initialSize = targetCollapsedSize(on: targetScreen)
+        let initialRect = calculateFrame(width: initialSize.width, height: initialSize.height, on: targetScreen)
         
         let panel = DynamicIslandPanel(contentRect: initialRect)
         panel.delegate = self
         
         let containerView = DynamicIslandContainerView(controller: self)
-        panel.contentView = InteractiveIslandHostingView(rootView: containerView)
+        let hostingView = InteractiveIslandHostingView(rootView: containerView)
+        hostingView.onHoverStateChanged = { [weak self] inside in
+            Task { @MainActor [weak self] in
+                self?.handleTrackingHover(inside: inside)
+            }
+        }
+        panel.contentView = hostingView
         
         self.panel = panel
         repositionPanel(animated: false)
         panel.orderFrontRegardless()
+        installMouseMonitors()
+    }
+    
+    public func stop() {
+        hoverExpandWorkItem?.cancel()
+        hoverCollapseWorkItem?.cancel()
+        if let globalMouseMonitor {
+            NSEvent.removeMonitor(globalMouseMonitor)
+            self.globalMouseMonitor = nil
+        }
+        if let localMouseMonitor {
+            NSEvent.removeMonitor(localMouseMonitor)
+            self.localMouseMonitor = nil
+        }
     }
     
     public func toggleExpanded() {
-        setExpanded(!isExpanded)
+        setExpanded(!isExpanded, reason: isExpanded ? .collapsed : .pinned)
     }
     
     public func setExpanded(_ expanded: Bool) {
+        setExpanded(expanded, reason: expanded ? .pinned : .collapsed)
+    }
+    
+    public func setExpanded(_ expanded: Bool, reason: IslandExpansionReason) {
+        hoverExpandWorkItem?.cancel()
+        hoverCollapseWorkItem?.cancel()
+        
         guard isExpanded != expanded else {
-            if expanded {
+            if expanded && reason == .pinned {
+                expansionReason = .pinned
                 panel?.makeKeyAndOrderFront(nil)
                 if !NSApp.isActive {
                     NSApp.activate(ignoringOtherApps: true)
@@ -136,14 +210,39 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             }
             return
         }
+        
         isExpanded = expanded
+        expansionReason = expanded ? reason : .collapsed
         repositionPanel(animated: true)
         
         if expanded {
-            if !NSApp.isActive {
-                NSApp.activate(ignoringOtherApps: true)
+            if reason == .pinned {
+                if !NSApp.isActive {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                panel?.makeKeyAndOrderFront(nil)
+            } else {
+                // Pop out visibly without stealing keyboard focus from active user apps until clicked
+                panel?.orderFrontRegardless()
             }
-            panel?.makeKeyAndOrderFront(nil)
+        }
+    }
+    
+    /// Promotes a hover-triggered expansion to pinned when the user clicks, types, or speaks.
+    public func pinExpansion() {
+        hoverCollapseWorkItem?.cancel()
+        if isExpanded && expansionReason == .hover {
+            expansionReason = .pinned
+        }
+    }
+    
+    /// Tracks active command TextField focus or non-empty draft so hover-out does not discard user input.
+    public func setCommandInputActive(_ active: Bool) {
+        isCommandInputActive = active
+        if active {
+            pinExpansion()
+        } else if isExpanded && expansionReason == .hover && !isCursorInsideNotch {
+            scheduleHoverCollapse()
         }
     }
     
@@ -165,17 +264,23 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         
         if let rect = screen.notchRect {
             self.activeNotchRect = rect
+        } else {
+            self.activeNotchRect = .zero
         }
         
-        let notchW = screen.notchRect?.width ?? 180
-        let targetWidth: CGFloat = isExpanded ? 440 : (hasNotch ? max(260, notchW + 130) : 200)
-        let targetHeight: CGFloat = isExpanded ? expandedContentHeight : (hasNotch ? max(34, screen.notchRect?.height ?? 34) : 34)
+        let collapsedSize = targetCollapsedSize(on: screen)
+        let expandedW: CGFloat = hasNotch ? max(460, (screen.notchRect?.width ?? 180) + 260) : 440
+        if abs(expandedContentWidth - expandedW) > 1 {
+            expandedContentWidth = expandedW
+        }
+        let targetWidth: CGFloat = isExpanded ? expandedW : collapsedSize.width
+        let targetHeight: CGFloat = isExpanded ? expandedContentHeight : collapsedSize.height
         
         let targetRect = calculateFrame(width: targetWidth, height: targetHeight, on: screen)
         
         if animated {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.25
+                context.duration = 0.24
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(targetRect, display: true)
             }
@@ -184,20 +289,135 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         }
     }
     
+    private func targetCollapsedSize(on screen: NSScreen) -> NSSize {
+        let menuBarH = max(26, min(36, screen.frame.maxY - screen.visibleFrame.maxY))
+        if screen.hasHardwareNotch {
+            let notchW = screen.notchRect?.width ?? 176
+            let notchH = max(32, screen.notchRect?.height ?? menuBarH)
+            return NSSize(width: max(226, notchW + 52), height: notchH)
+        } else {
+            return NSSize(width: 164, height: menuBarH)
+        }
+    }
+    
     private func calculateFrame(width: CGFloat, height: CGFloat, on screen: NSScreen) -> NSRect {
-        let hasNotch = screen.hasHardwareNotch
         let screenFrame = screen.frame
         let x = screenFrame.origin.x + (screenFrame.width - width) / 2.0
-        
-        if hasNotch && !isExpanded {
-            // Span cleanly across the top bezel / flanking ears when collapsed
-            let y = screenFrame.maxY - height
-            return NSRect(x: x, y: y, width: width, height: height)
+        // Anchor directly against the top physical edge of the screen so it lives inside the notch / top bezel
+        let y = screenFrame.maxY - height
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+    
+    // MARK: - Global & Local Hover Pop-Out Logic
+    
+    private func installMouseMonitors() {
+        if globalMouseMonitor == nil {
+            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.evaluatePointerLocation(NSEvent.mouseLocation)
+                }
+            }
+        }
+        if localMouseMonitor == nil {
+            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+                Task { @MainActor [weak self] in
+                    self?.evaluatePointerLocation(NSEvent.mouseLocation)
+                }
+                return event
+            }
+        }
+    }
+    
+    private func handleTrackingHover(inside: Bool) {
+        if inside {
+            isCursorInsideNotch = true
+            cancelHoverCollapse()
+            if !isExpanded {
+                scheduleHoverExpansion()
+            }
         } else {
-            // Anchor cleanly just below the menu bar / hardware notch so expanded UI controls are never occluded
-            let menuBarHeight = max(24, screen.frame.maxY - screen.visibleFrame.maxY)
-            let y = screenFrame.maxY - menuBarHeight - height - 6
-            return NSRect(x: x, y: y, width: width, height: height)
+            evaluatePointerLocation(NSEvent.mouseLocation)
+        }
+    }
+    
+    internal func evaluatePointerLocation(_ location: NSPoint) {
+        guard let panel = panel else { return }
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(location) }) ?? NSScreen.main ?? NSScreen.screens.first
+        guard let activeScreen = screen else { return }
+        
+        if !isExpanded {
+            // Extend trigger rect right up to screen.maxY so moving cursor into hardware camera notch always fires
+            var triggerRect = panel.frame.insetBy(dx: -12, dy: -6)
+            let topGap = max(0, activeScreen.frame.maxY - triggerRect.maxY)
+            triggerRect.size.height += topGap + 4
+            
+            let inside = triggerRect.contains(location)
+            isCursorInsideNotch = inside
+            if inside {
+                scheduleHoverExpansion()
+            } else {
+                cancelHoverExpansion()
+            }
+        } else {
+            var activeRect = panel.frame.insetBy(dx: -24, dy: -24)
+            let topGap = max(0, activeScreen.frame.maxY - activeRect.maxY)
+            activeRect.size.height += topGap + 8
+            
+            let inside = activeRect.contains(location)
+            isCursorInsideNotch = inside
+            if inside {
+                cancelHoverCollapse()
+            } else if expansionReason == .hover {
+                scheduleHoverCollapse()
+            }
+        }
+    }
+    
+    private func scheduleHoverExpansion() {
+        guard hoverExpandWorkItem == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.hoverExpandWorkItem = nil
+            guard !self.isExpanded, self.isCursorInsideNotch else { return }
+            self.setExpanded(true, reason: .hover)
+        }
+        hoverExpandWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+    
+    private func cancelHoverExpansion() {
+        hoverExpandWorkItem?.cancel()
+        hoverExpandWorkItem = nil
+    }
+    
+    private func scheduleHoverCollapse() {
+        guard hoverCollapseWorkItem == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.hoverCollapseWorkItem = nil
+            guard self.isExpanded, self.expansionReason == .hover, !self.isCursorInsideNotch else { return }
+            guard !self.shouldRemainExpanded else { return }
+            self.setExpanded(false, reason: .collapsed)
+        }
+        hoverCollapseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+    
+    private func cancelHoverCollapse() {
+        hoverCollapseWorkItem?.cancel()
+        hoverCollapseWorkItem = nil
+    }
+    
+    private var shouldRemainExpanded: Bool {
+        let voice = VoiceActivationEngine.shared
+        if isCommandInputActive || SafetyPolicyGate.shared.activeRequest != nil {
+            return true
+        }
+        switch voice.state {
+        case .awake, .recording, .processing, .awaitingApproval:
+            return true
+        default:
+            return false
         }
     }
     

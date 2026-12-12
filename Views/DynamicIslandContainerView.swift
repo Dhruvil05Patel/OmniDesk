@@ -49,19 +49,34 @@ public struct DynamicIslandContainerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
-        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: controller.isExpanded)
+        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: controller.isExpanded)
         .animation(.easeInOut(duration: 0.2), value: policyGate.activeRequest?.id)
         .onPreferenceChange(IslandHeightPreferenceKey.self) { height in
             controller.updateExpandedHeight(height)
         }
         .onChange(of: controller.isExpanded) { _, expanded in
-            if expanded && policyGate.activeRequest == nil {
+            if expanded && controller.expansionReason == .pinned && policyGate.activeRequest == nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                     isCommandFieldFocused = true
                 }
             } else if !expanded {
                 isCommandFieldFocused = false
             }
+        }
+        .onChange(of: controller.expansionReason) { _, reason in
+            if controller.isExpanded && reason == .pinned && policyGate.activeRequest == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    isCommandFieldFocused = true
+                }
+            }
+        }
+        .onChange(of: isCommandFieldFocused) { _, focused in
+            let hasDraft = !textInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            controller.setCommandInputActive(focused || hasDraft)
+        }
+        .onChange(of: textInput) { _, newValue in
+            let hasDraft = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            controller.setCommandInputActive(isCommandFieldFocused || hasDraft)
         }
         .onAppear {
             setupVoiceBinding()
@@ -76,51 +91,89 @@ public struct DynamicIslandContainerView: View {
         max(voiceService.audioLevel, activationEngine.audioLevel)
     }
     
-    // MARK: - Collapsed Pill View
+    // MARK: - Collapsed Notch Pill View
     
     private var collapsedPillView: some View {
-        HStack(spacing: 8) {
-            // Left ear indicator + status label
-            HStack(spacing: 6) {
-                collapsedStatusGlyph
-                
-                Text(collapsedStatusText)
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundColor(DynamicIslandPalette.textPrimary)
-                    .lineLimit(1)
-            }
-            
+        HStack(spacing: 6) {
             if controller.hasNotch {
-                Spacer()
-                    .frame(minWidth: max(90, controller.activeNotchRect.width * 0.65))
+                // Left ear indicator beside hardware camera notch
+                collapsedStatusGlyph
+                    .frame(width: 18, alignment: .leading)
+                
+                Spacer(minLength: max(120, controller.activeNotchRect.width))
+                
+                // Right ear subtle indicator
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundColor(DynamicIslandPalette.textSecondary)
+                    .frame(width: 18, alignment: .trailing)
             } else {
-                Spacer()
+                // Compact top-bezel virtual Dynamic Island notch
+                HStack(spacing: 6) {
+                    collapsedStatusGlyph
+                    
+                    Text(collapsedCompactText)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
+                        .lineLimit(1)
+                }
+                
+                Spacer(minLength: 4)
+                
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundColor(DynamicIslandPalette.textSecondary)
             }
-            
-            Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundColor(DynamicIslandPalette.textSecondary)
         }
         .padding(.horizontal, 12)
-        .frame(height: 34)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            ZStack {
-                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                DynamicIslandPalette.surface
-            }
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(isHovered ? Color.white.opacity(0.28) : DynamicIslandPalette.surfaceStroke, lineWidth: 1)
+            UnevenRoundedRectangle(
+                topLeadingRadius: 0,
+                bottomLeadingRadius: 14,
+                bottomTrailingRadius: 14,
+                topTrailingRadius: 0,
+                style: .continuous
             )
-            .shadow(color: Color.black.opacity(0.45), radius: 8, y: 4)
+            .fill(Color.black)
+            .overlay(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: 14,
+                    bottomTrailingRadius: 14,
+                    topTrailingRadius: 0,
+                    style: .continuous
+                )
+                .stroke(Color.white.opacity(isHovered ? 0.24 : 0.10), lineWidth: 0.75)
+            )
         )
-        .contentShape(Capsule())
+        .contentShape(Rectangle())
         .onTapGesture {
-            controller.setExpanded(true)
+            controller.setExpanded(true, reason: .pinned)
         }
         .onHover { hovering in
             isHovered = hovering
+        }
+    }
+    
+    private var collapsedCompactText: String {
+        if activationEngine.isMuted {
+            return "Muted"
+        } else if case .error = activationEngine.state {
+            return "Mic Error"
+        } else if activationEngine.state == .awake {
+            return "Yes Boss"
+        } else if isVoiceRecording {
+            return "Listening..."
+        } else if policyGate.activeRequest != nil {
+            return "Approval"
+        } else if viewModel.status != .idle || activationEngine.state == .processing {
+            return "Thinking..."
+        } else if activationEngine.isWakeWordEnabled {
+            let kw = activationEngine.wakeDetector.config.activeKeyword
+            return kw == "HEY NEXUS" ? "Hey Nexus" : (kw == "NEXUS" ? "Nexus" : "Dhuli")
+        } else {
+            return "OmniDesk"
         }
     }
     
@@ -164,33 +217,11 @@ public struct DynamicIslandContainerView: View {
         }
     }
     
-    private var collapsedStatusText: String {
-        if activationEngine.isMuted {
-            return "Muted (⌥⇧M)"
-        } else if case .error = activationEngine.state {
-            return "Mic Error"
-        } else if activationEngine.state == .awake {
-            return "Yes Boss"
-        } else if isVoiceRecording {
-            return "Listening..."
-        } else if let req = policyGate.activeRequest {
-            return "Approval: \(req.toolName) (\(req.timeoutRemaining)s)"
-        } else if viewModel.status != .idle || activationEngine.state == .processing {
-            return "Processing..."
-        } else if activationEngine.isWakeWordEnabled {
-            let kw = activationEngine.wakeDetector.config.activeKeyword
-            let activeWord = kw == "HEY NEXUS" ? "Hey Nexus" : (kw == "NEXUS" ? "Nexus" : (kw == "HEY DHULI" ? "Hey Dhuli" : "Dhuli"))
-            return "\(activeWord) / ⌘⌥O"
-        } else {
-            return "OmniDesk (⌘⌥O)"
-        }
-    }
-    
     // MARK: - Expanded Island View
     
     private var expandedView: some View {
         VStack(spacing: 12) {
-            // Header Bar
+            // Header Bar (splits cleanly around physical notch when present)
             headerBar
             
             // Content Card: Switches based on Active Gate Request vs Normal Assistant State
@@ -200,49 +231,78 @@ public struct DynamicIslandContainerView: View {
                 standardAssistantBody
             }
         }
-        .padding(14)
-        .frame(width: 440)
+        .padding(.horizontal, 14)
+        .padding(.top, controller.hasNotch ? 8 : 12)
+        .padding(.bottom, 14)
+        .frame(width: controller.expandedContentWidth)
         .background(
-            ZStack {
+            ZStack(alignment: .top) {
                 VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                DynamicIslandPalette.surface
+                LinearGradient(
+                    colors: [Color.black.opacity(0.98), DynamicIslandPalette.surface],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .clipShape(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: 22,
+                    bottomTrailingRadius: 22,
+                    topTrailingRadius: 0,
+                    style: .continuous
+                )
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(DynamicIslandPalette.surfaceStroke, lineWidth: 1)
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: 22,
+                    bottomTrailingRadius: 22,
+                    topTrailingRadius: 0,
+                    style: .continuous
+                )
+                .stroke(DynamicIslandPalette.surfaceStroke, lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.55), radius: 18, y: 8)
         )
         .background(
             GeometryReader { proxy in
-                Color.clear.preference(key: IslandHeightPreferenceKey.self, value: proxy.size.height + 6)
+                Color.clear.preference(key: IslandHeightPreferenceKey.self, value: proxy.size.height + 4)
             }
         )
     }
     
     private var headerBar: some View {
         HStack {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Image(systemName: "sparkles")
                     .symbolRenderingMode(.hierarchical)
                     .foregroundColor(Color.omniAccent)
                     .font(.system(size: 13, weight: .bold))
                 
-                Text("OmniDesk Assistant")
+                Text(controller.hasNotch ? "OmniDesk" : "OmniDesk Assistant")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
             }
             
-            Spacer()
+            if controller.hasNotch {
+                Spacer()
+                    .frame(minWidth: max(120, controller.activeNotchRect.width + 6))
+            } else {
+                Spacer()
+            }
             
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 // Microphone mute toggle button
-                Button(action: { activationEngine.toggleMute() }) {
+                Button(action: {
+                    controller.pinExpansion()
+                    activationEngine.toggleMute()
+                }) {
                     Image(systemName: activationEngine.isMuted ? "mic.slash.fill" : "mic.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(activationEngine.isMuted ? Color.omniRed : DynamicIslandPalette.textSecondary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
                         .contentShape(Circle())
@@ -255,7 +315,7 @@ public struct DynamicIslandContainerView: View {
                     Image(systemName: "checklist")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(DynamicIslandPalette.textSecondary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
                         .contentShape(Circle())
@@ -268,7 +328,7 @@ public struct DynamicIslandContainerView: View {
                     Image(systemName: "gearshape")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(DynamicIslandPalette.textSecondary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
                         .contentShape(Circle())
@@ -277,11 +337,11 @@ public struct DynamicIslandContainerView: View {
                 .help("Settings & Customization")
                 
                 // Collapse button
-                Button(action: { controller.setExpanded(false) }) {
+                Button(action: { controller.setExpanded(false, reason: .collapsed) }) {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(DynamicIslandPalette.textSecondary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
                         .contentShape(Circle())
@@ -291,6 +351,7 @@ public struct DynamicIslandContainerView: View {
                 .help("Collapse Island (Esc)")
             }
         }
+        .frame(minHeight: controller.hasNotch ? max(28, controller.activeNotchRect.height - 8) : 28)
     }
     
     // MARK: - Approval Card View
@@ -637,6 +698,7 @@ public struct DynamicIslandContainerView: View {
     }
     
     private func toggleVoiceRecording() {
+        controller.pinExpansion()
         if isVoiceRecording {
             activationEngine.concludeCommandRecording()
         } else {
@@ -645,6 +707,7 @@ public struct DynamicIslandContainerView: View {
     }
     
     private func submitTextCommand() {
+        controller.pinExpansion()
         let trimmed = textInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         textInput = ""
