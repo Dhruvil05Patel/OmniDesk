@@ -9,6 +9,7 @@ import Foundation
 import Combine
 import Speech
 import AVFoundation
+import os
 
 enum VoiceState: Equatable {
     case idle
@@ -17,21 +18,95 @@ enum VoiceState: Equatable {
     case permissionDenied(String)
 }
 
+/// Lock-guarded, Sendable bridge shared between `@MainActor` `VoiceService` and the real-time CoreAudio I/O thread.
+private final class TapBridge: @unchecked Sendable {
+    private var lock = os_unfair_lock()
+    private var isListening: Bool = false
+    private var isRecording: Bool = false
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    let commandAccumulator: CommandAudioAccumulator
+    
+    init(commandAccumulator: CommandAudioAccumulator) {
+        self.commandAccumulator = commandAccumulator
+    }
+    
+    func setListening(_ listening: Bool) {
+        os_unfair_lock_lock(&lock)
+        isListening = listening
+        os_unfair_lock_unlock(&lock)
+    }
+    
+    func setRecording(_ recording: Bool, request: SFSpeechAudioBufferRecognitionRequest?) {
+        os_unfair_lock_lock(&lock)
+        isRecording = recording
+        recognitionRequest = request
+        os_unfair_lock_unlock(&lock)
+    }
+    
+    func clearRecognitionRequest() {
+        os_unfair_lock_lock(&lock)
+        let req = recognitionRequest
+        recognitionRequest = nil
+        isRecording = false
+        os_unfair_lock_unlock(&lock)
+        req?.endAudio()
+    }
+    
+    func processAudioBuffer(_ buffer: AVAudioPCMBuffer, fallbackSampleRate: Double) {
+        guard buffer.frameLength > 0,
+              buffer.audioBufferList.pointee.mBuffers.mDataByteSize > 0,
+              let channelData = buffer.floatChannelData?[0] else {
+            return
+        }
+        
+        os_unfair_lock_lock(&lock)
+        let listening = isListening
+        let recording = isRecording
+        let request = recognitionRequest
+        os_unfair_lock_unlock(&lock)
+        
+        guard listening else { return }
+        
+        if recording {
+            request?.append(buffer)
+            commandAccumulator.append(buffer: buffer)
+        }
+        
+        let hwRate = buffer.format.sampleRate > 0 ? buffer.format.sampleRate : fallbackSampleRate
+        let resampled16k = commandAccumulator.resampleToTarget(
+            rawPtr: channelData,
+            count: Int(buffer.frameLength),
+            from: hwRate,
+            to: 16000.0
+        )
+        VoiceActivationEngine.shared.ringBuffer.append(samples: resampled16k)
+    }
+}
+
 @MainActor
 class VoiceService: ObservableObject {
     
     public static let shared = VoiceService()
     
-    private init() {}
+    private init() {
+        self.tapBridge = TapBridge(commandAccumulator: self.commandAccumulator)
+    }
     
     private let speechRecognizer = SFSpeechRecognizer()
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var finalizationContinuation: CheckedContinuation<String, Never>?
+    private var latestTranscript: String = ""
     private var isTapInstalled: Bool = false
     private var isTransitioning: Bool = false
-    private var isListening: Bool = false
+    private var isListening: Bool = false {
+        didSet {
+            tapBridge.setListening(isListening)
+        }
+    }
     private var levelTimer: Timer?
+    private let tapBridge: TapBridge
     
     /// Dedicated in-memory 16kHz PCM audio accumulator for WhisperKit on-device STT.
     public let commandAccumulator = CommandAudioAccumulator()
@@ -90,20 +165,43 @@ class VoiceService: ObservableObject {
     
     private func configureVoiceProcessingAEC(inputNode: AVAudioInputNode) {
         let isAECEnabled = TTSVoiceConfig.loadPersisted().isEchoCancellationEnabled
+        applyVoiceProcessing(enabled: isAECEnabled, to: inputNode)
+    }
+    
+    private func applyVoiceProcessing(enabled: Bool, to inputNode: AVAudioInputNode) {
         do {
-            try inputNode.setVoiceProcessingEnabled(isAECEnabled)
+            if inputNode.isVoiceProcessingEnabled != enabled {
+                try inputNode.setVoiceProcessingEnabled(enabled)
+            }
+            if enabled && inputNode.isVoiceProcessingEnabled {
+                // Connect a silent zero-volume mixer -> outputNode so VoiceProcessingIO downlink receives valid sample timestamps
+                let mixer = audioEngine.mainMixerNode
+                mixer.outputVolume = 0.0
+                audioEngine.connect(mixer, to: audioEngine.outputNode, format: nil)
+            } else {
+                audioEngine.disconnectNodeOutput(audioEngine.mainMixerNode)
+            }
         } catch {
             // Some aggregate or virtual CoreAudio drivers do not support VoiceProcessingIO
             print("ℹ️ VoiceProcessingIO AEC not supported on active audio device: \(error.localizedDescription)")
         }
     }
     
-    /// Dynamically enables or disables hardware DSP acoustic echo cancellation.
+    /// Dynamically enables or disables hardware DSP acoustic echo cancellation while stopped (per AVAudioIONode contract).
     public func setEchoCancellationEnabled(_ enabled: Bool) {
-        do {
-            try audioEngine.inputNode.setVoiceProcessingEnabled(enabled)
-        } catch {
-            print("ℹ️ Could not update VoiceProcessingIO AEC: \(error.localizedDescription)")
+        let wasRecording = (state == .recording)
+        let wasIdleListening = (state == .idleListening)
+        
+        if isTapInstalled || audioEngine.isRunning {
+            teardownAudioEngineToIdle(keepRecognitionTask: wasRecording)
+        }
+        
+        applyVoiceProcessing(enabled: enabled, to: audioEngine.inputNode)
+        
+        if wasRecording {
+            prepareAndStartEngine(targetState: .recording)
+        } else if wasIdleListening {
+            prepareAndStartEngine(targetState: .idleListening)
         }
     }
     
@@ -111,85 +209,16 @@ class VoiceService: ObservableObject {
         if isTapInstalled && audioEngine.isRunning {
             self.state = .idleListening
             self.isListening = true
+            tapBridge.setRecording(false, request: nil)
             return
         }
-        
-        let inputNode = audioEngine.inputNode
-        if isTapInstalled {
-            inputNode.removeTap(onBus: 0)
-            isTapInstalled = false
-        }
-        if audioEngine.isRunning {
-            audioEngine.stop()
-        }
-        
-        configureVoiceProcessingAEC(inputNode: inputNode)
-        
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-        guard recordingFormat.sampleRate > 0 && recordingFormat.channelCount > 0 else {
-            print("❌ CoreAudio device not ready. SampleRate is 0.")
-            self.state = .permissionDenied("Microphone not ready. Please check System Settings > Privacy & Security > Microphone.")
-            return
-        }
-        
-        self.isListening = true
-        
-        // Real-Time Audio Tap: 0 allocations, 0 locks, 0 actor hops
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] (buffer: AVAudioPCMBuffer, _: AVAudioTime) in
-            guard let self = self, self.isListening else { return }
-            
-            guard buffer.frameLength > 0,
-                  buffer.audioBufferList.pointee.mBuffers.mDataByteSize > 0,
-                  let channelData = buffer.floatChannelData?[0] else {
-                return
-            }
-            
-            // Forward to active dictation if present
-            self.recognitionRequest?.append(buffer)
-            
-            // Accumulate command audio when actively recording
-            if self.state == .recording {
-                self.commandAccumulator.append(buffer: buffer)
-            }
-            
-            // Resample to 16kHz before appending to shared AudioRingBuffer
-            let resampled16k = self.commandAccumulator.resampleToTarget(
-                rawPtr: channelData,
-                count: Int(buffer.frameLength),
-                from: recordingFormat.sampleRate,
-                to: 16000.0
-            )
-            VoiceActivationEngine.shared.ringBuffer.append(samples: resampled16k)
-        }
-        isTapInstalled = true
-        
-        audioEngine.prepare()
-        do {
-            try audioEngine.start()
-            self.state = .idleListening
-        } catch {
-            print("❌ Idle Audio Engine Start Error:", error)
-            self.state = .permissionDenied("Could not start background microphone: \(error.localizedDescription)")
-            self.isListening = false
-            if isTapInstalled {
-                inputNode.removeTap(onBus: 0)
-                isTapInstalled = false
-            }
-        }
+        prepareAndStartEngine(targetState: .idleListening)
     }
     
     /// Stops idle background listening completely, releasing the CoreAudio input tap.
     func stopIdleListening() {
         guard state == .idleListening || (isTapInstalled && state != .recording) else { return }
-        self.isListening = false
-        if isTapInstalled {
-            audioEngine.inputNode.removeTap(onBus: 0)
-            isTapInstalled = false
-        }
-        if audioEngine.isRunning {
-            audioEngine.stop()
-        }
-        self.state = .idle
+        teardownAudioEngineToIdle()
     }
     
     // MARK: - Active Command Recording (Dictation Mode)
@@ -201,9 +230,12 @@ class VoiceService: ObservableObject {
             stopRecording()
         }
         
-        // If WhisperKit is selected, bypass SFSpeechRecognizer authorization requirement
-        let currentEngine = WhisperKitEngine.shared.currentConfig().selectedEngine
-        if currentEngine == .whisperKit {
+        let config = WhisperKitEngine.shared.currentConfig()
+        let needsSystemSpeech = (config.selectedEngine == .appleSystem)
+            || !WhisperKitEngine.shared.hasModelWeightsLoaded
+            || config.fallbackToSystemSpeech
+        
+        if !needsSystemSpeech || SFSpeechRecognizer.authorizationStatus() == .authorized {
             requestMicrophoneAndRecord()
             return
         }
@@ -220,13 +252,13 @@ class VoiceService: ObservableObject {
                 case .authorized:
                     self.requestMicrophoneAndRecord()
                 case .denied:
-                    self.state = .permissionDenied("Speech recognition permission denied.")
+                    self.state = .permissionDenied("Speech recognition permission denied. Enable OmniDesk in System Settings > Privacy & Security.")
                 case .restricted:
                     self.state = .permissionDenied("Speech recognition is restricted on this device.")
                 case .notDetermined:
-                    self.state = .permissionDenied("Speech recognition permission not determined.")
+                    self.state = .permissionDenied("Speech recognition permission was not granted.")
                 @unknown default:
-                    self.state = .permissionDenied("Unknown authorization status.")
+                    self.state = .permissionDenied("Unknown Speech Recognition authorization status.")
                 }
             }
         }
@@ -240,7 +272,7 @@ class VoiceService: ObservableObject {
                     if granted {
                         self.beginAudioEngineRecording()
                     } else {
-                        self.state = .permissionDenied("Microphone permission denied.")
+                        self.state = .permissionDenied("Microphone access denied. Enable OmniDesk in System Settings > Privacy & Security > Microphone.")
                     }
                 }
             }
@@ -252,23 +284,39 @@ class VoiceService: ObservableObject {
     private func beginAudioEngineRecording() {
         // Reset state, text & command accumulator
         recognizedText = ""
+        latestTranscript = ""
         audioLevel = 0.0
         commandAccumulator.reset()
         
+        cancelPendingFinalization()
         recognitionTask?.cancel()
         recognitionTask = nil
+        recognitionRequest = nil
         
-        let currentEngine = WhisperKitEngine.shared.currentConfig().selectedEngine
-        if currentEngine == .appleSystem || SFSpeechRecognizer.authorizationStatus() == .authorized {
+        let config = WhisperKitEngine.shared.currentConfig()
+        let shouldAttachSystemSpeech = (config.selectedEngine == .appleSystem)
+            || !WhisperKitEngine.shared.hasModelWeightsLoaded
+            || config.fallbackToSystemSpeech
+        
+        if shouldAttachSystemSpeech && SFSpeechRecognizer.authorizationStatus() == .authorized {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             self.recognitionRequest = request
             
             recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
-                guard let self = self else { return }
-                if let result = result {
-                    Task { @MainActor [weak self] in
-                        self?.recognizedText = result.bestTranscription.formattedString
+                let formatted = result?.bestTranscription.formattedString
+                let isFinal = result?.isFinal ?? false
+                Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    if let formatted = formatted, !formatted.isEmpty {
+                        self.latestTranscript = formatted
+                        self.recognizedText = formatted
+                    }
+                    if isFinal || error != nil {
+                        if let continuation = self.finalizationContinuation {
+                            self.finalizationContinuation = nil
+                            continuation.resume(returning: self.latestTranscript.isEmpty ? self.recognizedText : self.latestTranscript)
+                        }
                     }
                 }
             }
@@ -278,10 +326,15 @@ class VoiceService: ObservableObject {
         if isTapInstalled && audioEngine.isRunning {
             self.state = .recording
             self.isListening = true
+            tapBridge.setRecording(true, request: self.recognitionRequest)
             startLevelPolling()
             return
         }
         
+        prepareAndStartEngine(targetState: .recording)
+    }
+    
+    private func prepareAndStartEngine(targetState: VoiceState) {
         let inputNode = audioEngine.inputNode
         if isTapInstalled {
             inputNode.removeTap(onBus: 0)
@@ -292,10 +345,9 @@ class VoiceService: ObservableObject {
         }
         
         configureVoiceProcessingAEC(inputNode: inputNode)
+        audioEngine.prepare()
         
         let recordingFormat = inputNode.outputFormat(forBus: 0)
-        
-        // Guard against uninitialized / sandbox-restricted audio hardware
         guard recordingFormat.sampleRate > 0 && recordingFormat.channelCount > 0 else {
             print("❌ CoreAudio device not ready. SampleRate is 0.")
             self.state = .permissionDenied("Microphone not ready. Please check System Settings > Privacy & Security > Microphone.")
@@ -303,47 +355,29 @@ class VoiceService: ObservableObject {
         }
         
         self.isListening = true
+        tapBridge.setRecording(targetState == .recording, request: targetState == .recording ? self.recognitionRequest : nil)
         
-        // Real-Time Audio Tap: 0 allocations, 0 locks, 0 actor hops
-        // Use recordingFormat (outputFormat for Bus 0) to prevent -10877 (kAudioUnitErr_InvalidElement)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] (buffer: AVAudioPCMBuffer, _: AVAudioTime) in
-            guard let self = self, self.isListening else { return }
-            
-            // 1. Strict pre-flight checks: frameLength > 0, buffer byte size > 0, floatChannelData non-nil
-            // Eliminates AVAudioBuffer.mm:291 mBuffers[0].mDataByteSize (0) should be non-zero
-            guard buffer.frameLength > 0,
-                  buffer.audioBufferList.pointee.mBuffers.mDataByteSize > 0,
-                  let channelData = buffer.floatChannelData?[0] else {
-                return
-            }
-            
-            // 2. Append buffer to speech recognition request
-            self.recognitionRequest?.append(buffer)
-            
-            // 3. Accumulate command audio for WhisperKit on-device STT
-            self.commandAccumulator.append(buffer: buffer)
-            
-            // 4. Resample to 16kHz before appending to shared AudioRingBuffer
-            let resampled16k = self.commandAccumulator.resampleToTarget(
-                rawPtr: channelData,
-                count: Int(buffer.frameLength),
-                from: recordingFormat.sampleRate,
-                to: 16000.0
-            )
-            VoiceActivationEngine.shared.ringBuffer.append(samples: resampled16k)
+        let fallbackRate = recordingFormat.sampleRate
+        let bridge = self.tapBridge
+        
+        // Real-Time Audio Tap: lock-guarded Sendable bridge, zero @MainActor reads on CoreAudio thread
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak bridge] (buffer: AVAudioPCMBuffer, _: AVAudioTime) in
+            bridge?.processAudioBuffer(buffer, fallbackSampleRate: fallbackRate)
         }
         isTapInstalled = true
         
         audioEngine.prepare()
-        
         do {
             try audioEngine.start()
-            self.state = .recording
-            startLevelPolling()
+            self.state = targetState
+            if targetState == .recording {
+                startLevelPolling()
+            }
         } catch {
-            print("❌ Audio Engine Start Error:", error)
+            print("❌ Audio Engine Start Error (\(targetState)):", error)
             self.state = .permissionDenied("Could not start microphone: \(error.localizedDescription)")
             self.isListening = false
+            tapBridge.setRecording(false, request: nil)
             if isTapInstalled {
                 inputNode.removeTap(onBus: 0)
                 isTapInstalled = false
@@ -366,6 +400,78 @@ class VoiceService: ObservableObject {
         self.audioLevel = 0.0
     }
     
+    private func cancelPendingFinalization() {
+        if let continuation = finalizationContinuation {
+            finalizationContinuation = nil
+            continuation.resume(returning: latestTranscript.isEmpty ? recognizedText : latestTranscript)
+        }
+    }
+    
+    private func releaseInputEngine() {
+        self.isListening = false
+        if isTapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            isTapInstalled = false
+        }
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        self.state = .idle
+    }
+    
+    private func teardownAudioEngineToIdle(keepRecognitionTask: Bool = false) {
+        stopLevelPolling()
+        tapBridge.clearRecognitionRequest()
+        self.recognitionRequest = nil
+        if !keepRecognitionTask {
+            cancelPendingFinalization()
+            recognitionTask?.cancel()
+            recognitionTask = nil
+        }
+        releaseInputEngine()
+    }
+    
+    /// Ends audio capture and awaits up to 600ms for `SFSpeechRecognizer` to deliver the final transcription before finishing.
+    public func stopRecordingAndFinalize() async -> String {
+        guard state == .recording || isTapInstalled || audioEngine.isRunning else {
+            return latestTranscript.isEmpty ? recognizedText : latestTranscript
+        }
+        
+        stopLevelPolling()
+        tapBridge.clearRecognitionRequest()
+        self.recognitionRequest = nil
+        
+        // Drop back to idleListening if wake word is enabled, otherwise release hardware immediately
+        if VoiceActivationEngine.shared.isWakeWordEnabled && !VoiceActivationEngine.shared.isMuted {
+            self.state = .idleListening
+            self.isListening = true
+        } else {
+            releaseInputEngine()
+        }
+        
+        guard let task = self.recognitionTask else {
+            return latestTranscript.isEmpty ? recognizedText : latestTranscript
+        }
+        
+        let finalized: String = await withCheckedContinuation { continuation in
+            self.finalizationContinuation = continuation
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                if let pending = self?.finalizationContinuation {
+                    self?.finalizationContinuation = nil
+                    let best = (self?.latestTranscript.isEmpty == false ? self?.latestTranscript : self?.recognizedText) ?? ""
+                    pending.resume(returning: best)
+                }
+            }
+        }
+        
+        task.finish()
+        if self.recognitionTask === task {
+            self.recognitionTask = nil
+        }
+        return finalized
+    }
+    
     func stopRecording() {
         guard state == .recording || isTapInstalled || audioEngine.isRunning else {
             return
@@ -374,8 +480,9 @@ class VoiceService: ObservableObject {
         stopLevelPolling()
         
         // 1. Signal clean end of audio stream to speech recognizer
-        recognitionRequest?.endAudio()
+        tapBridge.clearRecognitionRequest()
         recognitionRequest = nil
+        cancelPendingFinalization()
         recognitionTask?.cancel()
         recognitionTask = nil
         
@@ -387,14 +494,6 @@ class VoiceService: ObservableObject {
         }
         
         // 3. Otherwise completely tear down audio tap and engine
-        self.isListening = false
-        if isTapInstalled {
-            audioEngine.inputNode.removeTap(onBus: 0)
-            isTapInstalled = false
-        }
-        if audioEngine.isRunning {
-            audioEngine.stop()
-        }
-        self.state = .idle
+        releaseInputEngine()
     }
 }

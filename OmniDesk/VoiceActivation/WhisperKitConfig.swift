@@ -97,7 +97,7 @@ public struct WhisperKitConfig: Sendable, Equatable {
     public var sampleRate: Double
     
     public static let `default` = WhisperKitConfig(
-        selectedEngine: .whisperKit,
+        selectedEngine: .appleSystem,
         modelTier: .base,
         languageOption: .auto,
         fallbackToSystemSpeech: true,
@@ -106,7 +106,7 @@ public struct WhisperKitConfig: Sendable, Equatable {
     )
     
     public init(
-        selectedEngine: SpeechEngineType = .whisperKit,
+        selectedEngine: SpeechEngineType = .appleSystem,
         modelTier: WhisperModelTier = .base,
         languageOption: WhisperLanguageOption = .auto,
         fallbackToSystemSpeech: Bool = true,

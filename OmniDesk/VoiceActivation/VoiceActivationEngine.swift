@@ -38,6 +38,7 @@ public final class VoiceActivationEngine: ObservableObject {
     @Published public private(set) var state: ActivationState = .listening
     @Published public private(set) var audioLevel: Float = 0.0
     @Published public private(set) var lastCapturedCommand: String = ""
+    @Published public private(set) var lastErrorMessage: String?
     @Published public var isMuted: Bool = false {
         didSet {
             handleMuteStateChanged()
@@ -131,14 +132,24 @@ public final class VoiceActivationEngine: ObservableObject {
             }
             .store(in: &cancellables)
             
-        // Forward voice service permission state
+        // Forward voice service permission or audio errors cleanly without desynchronizing isMuted
         voiceService.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] voiceState in
                 guard let self = self else { return }
-                if case .permissionDenied(let reason) = voiceState {
-                    print("⚠️ [VoiceActivationEngine] Permission denied: \(reason)")
-                    self.transition(to: .muted)
+                switch voiceState {
+                case .recording:
+                    // Reset start timestamp once hardware recording actually starts (prevents first-launch permission prompt from eating the 10s budget)
+                    self.commandRecordingStartTime = Date()
+                case .permissionDenied(let reason):
+                    print("⚠️ [VoiceActivationEngine] Audio/Permission error: \(reason)")
+                    self.silenceTimer?.invalidate()
+                    self.silenceTimer = nil
+                    self.audioLevel = 0.0
+                    self.lastErrorMessage = reason
+                    self.transition(to: .error(reason))
+                default:
+                    break
                 }
             }
             .store(in: &cancellables)
@@ -303,6 +314,7 @@ public final class VoiceActivationEngine: ObservableObject {
         }
         
         lastCapturedCommand = ""
+        lastErrorMessage = nil
         hasDetectedSpeech = false
         lastSpeechDetectedTime = nil
         silenceDuration = 0.0
@@ -358,12 +370,14 @@ public final class VoiceActivationEngine: ObservableObject {
         
         let config = WhisperKitEngine.shared.currentConfig()
         let audioSamples = voiceService.extractAccumulatedCommandAudio()
-        voiceService.stopRecording()
         
-        if config.selectedEngine == .whisperKit {
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                var finalTranscript = ""
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let finalizedSystemText = await self.voiceService.stopRecordingAndFinalize()
+            var finalTranscript = ""
+            
+            if config.selectedEngine == .whisperKit &&
+                (WhisperKitEngine.shared.hasModelWeightsLoaded || MockWhisperTranscriptStore.shared.hasPendingMock) {
                 do {
                     finalTranscript = try await WhisperKitEngine.shared.transcribe(
                         audioSamples: audioSamples,
@@ -373,17 +387,15 @@ public final class VoiceActivationEngine: ObservableObject {
                 } catch {
                     print("❌ WhisperKit transcription failed: \(error.localizedDescription)")
                 }
-                
-                // Fall back to captured system partials if WhisperKit produced no tokens
-                if finalTranscript.isEmpty && config.fallbackToSystemSpeech {
-                    finalTranscript = self.lastCapturedCommand
-                }
-                
-                self.dispatchCapturedCommand(finalTranscript)
             }
-        } else {
-            let capturedQuery = lastCapturedCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-            dispatchCapturedCommand(capturedQuery)
+            
+            // Fall back cleanly to finalized Apple System Speech transcript if Whisper produced no tokens
+            if finalTranscript.isEmpty {
+                let candidate = finalizedSystemText.trimmingCharacters(in: .whitespacesAndNewlines)
+                finalTranscript = !candidate.isEmpty ? candidate : self.lastCapturedCommand
+            }
+            
+            self.dispatchCapturedCommand(finalTranscript)
         }
     }
     
@@ -392,14 +404,20 @@ public final class VoiceActivationEngine: ObservableObject {
         print("🎙️ Concluded recording with transcript: '\(capturedQuery)'")
         
         if capturedQuery.isEmpty {
-            // If empty, return to listening after brief pause
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 800_000_000)
+            let notice = "No speech detected. Speak clearly or check Microphone/Speech permissions."
+            self.lastErrorMessage = notice
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                guard let self = self else { return }
+                if self.lastErrorMessage == notice {
+                    self.lastErrorMessage = nil
+                }
                 if self.state == .processing {
                     self.transition(to: .listening)
                 }
             }
         } else {
+            self.lastErrorMessage = nil
             self.lastCapturedCommand = capturedQuery
             self.voiceService.recognizedText = capturedQuery
             self.onCommandCaptured?(capturedQuery)
