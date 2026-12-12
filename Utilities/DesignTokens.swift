@@ -74,6 +74,18 @@ final class ThemeManager: ObservableObject {
         }
     }
     
+    /// Resolved AppKit appearance for standard application windows (`nil` tracks macOS System Appearance).
+    public var targetNSAppearance: NSAppearance? {
+        switch currentTheme {
+        case .system:
+            return nil
+        case .dark:
+            return NSAppearance(named: .darkAqua)
+        case .light:
+            return NSAppearance(named: .aqua)
+        }
+    }
+    
     init() {
         let raw = UserDefaults.standard.string(forKey: "app_theme") ?? AppTheme.system.rawValue
         self.currentTheme = AppTheme(rawValue: raw) ?? .system
@@ -85,30 +97,76 @@ final class ThemeManager: ObservableObject {
     }
     
     func applyTheme() {
-        let targetAppearance: NSAppearance?
-        switch currentTheme {
-        case .system:
-            targetAppearance = nil
-        case .dark:
-            targetAppearance = NSAppearance(named: .darkAqua)
-        case .light:
-            targetAppearance = NSAppearance(named: .aqua)
-        }
-        
+        let targetAppearance = targetNSAppearance
         NSApplication.shared.appearance = targetAppearance
         for window in NSApplication.shared.windows {
-            window.appearance = targetAppearance
+            if window is DynamicIslandPanel {
+                window.appearance = NSAppearance(named: .darkAqua)
+            } else {
+                window.appearance = targetAppearance
+            }
         }
+    }
+}
+
+// MARK: - Dynamic Island High-Contrast Obsidian HUD Palette
+/// Explicit high-contrast colors for the dark notch-anchored HUD so text never falls back to Light Mode ink.
+enum DynamicIslandPalette {
+    static let surface = Color(.sRGB, red: 0.07, green: 0.08, blue: 0.11).opacity(0.92)
+    static let surfaceStroke = Color.white.opacity(0.16)
+    static let controlFill = Color.white.opacity(0.11)
+    static let controlHoverFill = Color.white.opacity(0.20)
+    static let inputFill = Color.white.opacity(0.08)
+    static let inputStroke = Color.white.opacity(0.15)
+    static let textPrimary = Color(white: 0.96)
+    static let textSecondary = Color(.sRGB, red: 0.78, green: 0.82, blue: 0.88)
+    static let textMuted = Color(.sRGB, red: 0.60, green: 0.64, blue: 0.72)
+}
+
+// MARK: - Frosted Material Backdrop Helper
+struct VisualEffectBlur: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var forcedAppearance: NSAppearance? = NSAppearance(named: .darkAqua)
+    
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        view.appearance = forcedAppearance
+        return view
+    }
+    
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = .active
+        nsView.appearance = forcedAppearance
     }
 }
 
 // MARK: - Semantic Adaptive Color Tokens (Dynamic Light / Dark)
 extension Color {
-    /// Native AppKit dynamic color that respects NSApplication appearance and system appearance
+    /// Native AppKit dynamic color that respects NSApplication, vibrant HUD, and system appearances
     static func adaptive(light: NSColor, dark: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark ? dark : light
+            let darkNames: [NSAppearance.Name] = [
+                .darkAqua,
+                .vibrantDark,
+                .accessibilityHighContrastDarkAqua,
+                .accessibilityHighContrastVibrantDark
+            ]
+            let candidates: [NSAppearance.Name] = darkNames + [
+                .aqua,
+                .vibrantLight,
+                .accessibilityHighContrastAqua,
+                .accessibilityHighContrastVibrantLight
+            ]
+            if let match = appearance.bestMatch(from: candidates) {
+                return darkNames.contains(match) ? dark : light
+            }
+            return light
         })
     }
     
@@ -139,38 +197,38 @@ extension Color {
     /// Precision 1px border stroke
     static let omniBorder = Color.adaptive(
         light: NSColor(white: 0.0, alpha: 0.09),
-        dark: NSColor(white: 1.0, alpha: 0.08)
+        dark: NSColor(white: 1.0, alpha: 0.12)
     )
     
     /// Active or hovered 1px border stroke
     static let omniBorderHover = Color.adaptive(
         light: NSColor(white: 0.0, alpha: 0.18),
-        dark: NSColor(white: 1.0, alpha: 0.18)
+        dark: NSColor(white: 1.0, alpha: 0.22)
     )
     
     // MARK: High-Contrast Typography Tokens
     /// Crisp, high-contrast primary text
     static let omniTextPrimary = Color.adaptive(
         light: NSColor(srgbRed: 0.06, green: 0.09, blue: 0.15, alpha: 1.0), // Deep ink/navy
-        dark: NSColor(white: 0.95, alpha: 1.0)
+        dark: NSColor(white: 0.96, alpha: 1.0)
     )
     
     /// Clean, readable secondary text
     static let omniTextSecondary = Color.adaptive(
         light: NSColor(srgbRed: 0.28, green: 0.33, blue: 0.42, alpha: 1.0), // Clean medium slate
-        dark: NSColor(srgbRed: 0.65, green: 0.68, blue: 0.74, alpha: 1.0)
+        dark: NSColor(srgbRed: 0.76, green: 0.80, blue: 0.86, alpha: 1.0)
     )
     
     /// Muted tertiary text and subtle metadata
     static let omniTextMuted = Color.adaptive(
         light: NSColor(srgbRed: 0.45, green: 0.50, blue: 0.58, alpha: 1.0),
-        dark: NSColor(srgbRed: 0.44, green: 0.47, blue: 0.52, alpha: 1.0)
+        dark: NSColor(srgbRed: 0.58, green: 0.62, blue: 0.70, alpha: 1.0)
     )
     
     /// Sub-surface background for interactive badges & pills
     static let omniPillBackground = Color.adaptive(
         light: NSColor(white: 0.0, alpha: 0.05),
-        dark: NSColor(white: 1.0, alpha: 0.04)
+        dark: NSColor(white: 1.0, alpha: 0.08)
     )
     
     /// Bottom status footer background

@@ -30,7 +30,14 @@ public extension NSScreen {
     }
 }
 
-/// Custom borderless NSPanel that floats at status/popup level and persists across all Spaces.
+/// Hosting view that delivers pointer clicks immediately on first click without requiring prior window focus.
+final class InteractiveIslandHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        return true
+    }
+}
+
+/// Custom borderless NSPanel that floats at status/floating level, enforces dark HUD appearance, and activates cleanly on click.
 final class DynamicIslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -46,11 +53,26 @@ final class DynamicIslandPanel: NSPanel {
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
-        self.level = .popUpMenu
+        self.appearance = NSAppearance(named: .darkAqua)
+        self.level = .floating
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         self.isMovable = false
         self.isMovableByWindowBackground = false
         self.hidesOnDeactivate = false
+        self.acceptsMouseMovedEvents = true
+        self.becomesKeyOnlyIfNeeded = false
+    }
+    
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            if !NSApp.isActive {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            if !self.isKeyWindow {
+                self.makeKeyAndOrderFront(nil)
+            }
+        }
+        super.sendEvent(event)
     }
 }
 
@@ -63,9 +85,14 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     @Published public private(set) var isExpanded: Bool = false
     @Published public private(set) var hasNotch: Bool = false
     @Published public private(set) var activeNotchRect: NSRect = .zero
+    @Published public private(set) var expandedContentHeight: CGFloat = 176
     
     private var panel: DynamicIslandPanel?
     private var cancellables = Set<AnyCancellable>()
+    
+    internal var activePanel: NSPanel? {
+        panel
+    }
     
     public override init() {
         super.init()
@@ -74,20 +101,21 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     
     public func start() {
         guard panel == nil else { return }
+        guard let targetScreen = NSScreen.main ?? NSScreen.screens.first else { return }
         
-        let targetScreen = NSScreen.main ?? NSScreen.screens.first!
         let hasNotch = targetScreen.hasHardwareNotch
         self.hasNotch = hasNotch
         
-        let initialWidth: CGFloat = hasNotch ? (targetScreen.notchRect?.width ?? 200) + 20 : 200
-        let initialHeight: CGFloat = hasNotch ? (targetScreen.notchRect?.height ?? 34) : 34
+        let notchW = targetScreen.notchRect?.width ?? 180
+        let initialWidth: CGFloat = hasNotch ? max(260, notchW + 130) : 200
+        let initialHeight: CGFloat = hasNotch ? max(34, targetScreen.notchRect?.height ?? 34) : 34
         let initialRect = calculateFrame(width: initialWidth, height: initialHeight, on: targetScreen)
         
         let panel = DynamicIslandPanel(contentRect: initialRect)
         panel.delegate = self
         
         let containerView = DynamicIslandContainerView(controller: self)
-        panel.contentView = NSHostingView(rootView: containerView)
+        panel.contentView = InteractiveIslandHostingView(rootView: containerView)
         
         self.panel = panel
         repositionPanel(animated: false)
@@ -99,21 +127,39 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     }
     
     public func setExpanded(_ expanded: Bool) {
-        guard isExpanded != expanded else { return }
+        guard isExpanded != expanded else {
+            if expanded {
+                panel?.makeKeyAndOrderFront(nil)
+                if !NSApp.isActive {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+            return
+        }
         isExpanded = expanded
         repositionPanel(animated: true)
         
         if expanded {
-            panel?.makeKeyAndOrderFront(nil)
             if !NSApp.isActive {
                 NSApp.activate(ignoringOtherApps: true)
             }
+            panel?.makeKeyAndOrderFront(nil)
+        }
+    }
+    
+    /// Dynamically adjusts expanded panel height to match SwiftUI content bounds and avoid dead transparent hit areas.
+    public func updateExpandedHeight(_ height: CGFloat) {
+        let clamped = min(max(ceil(height), 140), 460)
+        guard abs(clamped - expandedContentHeight) > 2 else { return }
+        expandedContentHeight = clamped
+        if isExpanded {
+            repositionPanel(animated: false)
         }
     }
     
     public func repositionPanel(animated: Bool = true) {
         guard let panel = panel else { return }
-        let screen = NSScreen.main ?? NSScreen.screens.first!
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let hasNotch = screen.hasHardwareNotch
         self.hasNotch = hasNotch
         
@@ -121,14 +167,15 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             self.activeNotchRect = rect
         }
         
-        let targetWidth: CGFloat = isExpanded ? 440 : (hasNotch ? (screen.notchRect?.width ?? 200) + 16 : 190)
-        let targetHeight: CGFloat = isExpanded ? 320 : (hasNotch ? (screen.notchRect?.height ?? 34) : 34)
+        let notchW = screen.notchRect?.width ?? 180
+        let targetWidth: CGFloat = isExpanded ? 440 : (hasNotch ? max(260, notchW + 130) : 200)
+        let targetHeight: CGFloat = isExpanded ? expandedContentHeight : (hasNotch ? max(34, screen.notchRect?.height ?? 34) : 34)
         
         let targetRect = calculateFrame(width: targetWidth, height: targetHeight, on: screen)
         
         if animated {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.28
+                context.duration = 0.25
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(targetRect, display: true)
             }
@@ -142,13 +189,13 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         let screenFrame = screen.frame
         let x = screenFrame.origin.x + (screenFrame.width - width) / 2.0
         
-        if hasNotch {
-            // Snug against the top bezel inside/surrounding the camera housing
+        if hasNotch && !isExpanded {
+            // Span cleanly across the top bezel / flanking ears when collapsed
             let y = screenFrame.maxY - height
             return NSRect(x: x, y: y, width: width, height: height)
         } else {
-            // Anchor 6 points below the standard macOS menu bar
-            let menuBarHeight = screen.frame.maxY - screen.visibleFrame.maxY
+            // Anchor cleanly just below the menu bar / hardware notch so expanded UI controls are never occluded
+            let menuBarHeight = max(24, screen.frame.maxY - screen.visibleFrame.maxY)
             let y = screenFrame.maxY - menuBarHeight - height - 6
             return NSRect(x: x, y: y, width: width, height: height)
         }

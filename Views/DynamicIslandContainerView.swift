@@ -7,6 +7,14 @@
 
 import SwiftUI
 import Combine
+import AppKit
+
+private struct IslandHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 176
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
 
 /// Primary resident SwiftUI container rendering the Dynamic Island panel anchored to the notch.
 public struct DynamicIslandContainerView: View {
@@ -20,26 +28,41 @@ public struct DynamicIslandContainerView: View {
     @State private var isEditingArguments: Bool = false
     @State private var editedArgumentsText: String = ""
     @State private var isHovered: Bool = false
+    @FocusState private var isCommandFieldFocused: Bool
     
     public init(controller: DynamicIslandPanelController) {
         self.controller = controller
     }
     
     public var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             if controller.isExpanded {
                 expandedView
                     .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .scale(scale: 0.95, anchor: .top)),
-                        removal: .opacity.combined(with: .scale(scale: 0.95, anchor: .top))
+                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
+                        removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
                     ))
             } else {
                 collapsedPillView
                     .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.82), value: controller.isExpanded)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .preferredColorScheme(.dark)
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: controller.isExpanded)
         .animation(.easeInOut(duration: 0.2), value: policyGate.activeRequest?.id)
+        .onPreferenceChange(IslandHeightPreferenceKey.self) { height in
+            controller.updateExpandedHeight(height)
+        }
+        .onChange(of: controller.isExpanded) { _, expanded in
+            if expanded && policyGate.activeRequest == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    isCommandFieldFocused = true
+                }
+            } else if !expanded {
+                isCommandFieldFocused = false
+            }
+        }
         .onAppear {
             setupVoiceBinding()
         }
@@ -57,61 +80,40 @@ public struct DynamicIslandContainerView: View {
     
     private var collapsedPillView: some View {
         HStack(spacing: 8) {
-            // Live Status Indicator / Waveform
-            if activationEngine.isMuted {
-                Image(systemName: "mic.slash.fill")
-                    .foregroundColor(Color.red)
-                    .font(.system(size: 11, weight: .bold))
-            } else if activationEngine.state == .awake {
-                Image(systemName: "sparkles")
-                    .foregroundColor(Color.omniAccent)
-                    .font(.system(size: 11, weight: .bold))
-            } else if isVoiceRecording {
-                HStack(spacing: 2) {
-                    ForEach(0..<4) { index in
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(Color.omniAccent)
-                            .frame(width: 2.5, height: max(4, CGFloat(liveAudioLevel * 20) + CGFloat(index * 2)))
-                    }
-                }
-                .frame(height: 14)
-            } else if policyGate.activeRequest != nil {
-                Image(systemName: "exclamationmark.shield.fill")
-                    .symbolRenderingMode(.multicolor)
-                    .font(.system(size: 11, weight: .bold))
-            } else if activationEngine.isWakeWordEnabled {
-                Circle()
-                    .fill(Color.omniAccent)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: Color.omniAccent.opacity(0.8), radius: 4)
-            } else {
-                Circle()
-                    .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: (viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber).opacity(0.6), radius: 3)
+            // Left ear indicator + status label
+            HStack(spacing: 6) {
+                collapsedStatusGlyph
+                
+                Text(collapsedStatusText)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
             }
             
-            Text(collapsedStatusText)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .foregroundColor(Color.omniTextPrimary)
-                .lineLimit(1)
-            
-            Spacer()
+            if controller.hasNotch {
+                Spacer()
+                    .frame(minWidth: max(90, controller.activeNotchRect.width * 0.65))
+            } else {
+                Spacer()
+            }
             
             Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundColor(Color.omniTextMuted)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(DynamicIslandPalette.textSecondary)
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
         .background(
-            Capsule()
-                .fill(Color.black.opacity(0.88))
-                .overlay(
-                    Capsule()
-                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.35), radius: 8, y: 4)
+            ZStack {
+                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+                DynamicIslandPalette.surface
+            }
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(isHovered ? Color.white.opacity(0.28) : DynamicIslandPalette.surfaceStroke, lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.45), radius: 8, y: 4)
         )
         .contentShape(Capsule())
         .onTapGesture {
@@ -122,11 +124,53 @@ public struct DynamicIslandContainerView: View {
         }
     }
     
+    @ViewBuilder
+    private var collapsedStatusGlyph: some View {
+        if activationEngine.isMuted {
+            Image(systemName: "mic.slash.fill")
+                .foregroundColor(Color.omniRed)
+                .font(.system(size: 11, weight: .bold))
+        } else if case .error = activationEngine.state {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(Color.omniAmber)
+                .font(.system(size: 11, weight: .bold))
+        } else if activationEngine.state == .awake {
+            Image(systemName: "sparkles")
+                .foregroundColor(Color.omniAccent)
+                .font(.system(size: 11, weight: .bold))
+        } else if isVoiceRecording {
+            HStack(spacing: 2) {
+                ForEach(0..<4) { index in
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Color.omniAccent)
+                        .frame(width: 2.5, height: max(4, CGFloat(liveAudioLevel * 20) + CGFloat(index * 2)))
+                }
+            }
+            .frame(height: 14)
+        } else if policyGate.activeRequest != nil {
+            Image(systemName: "exclamationmark.shield.fill")
+                .symbolRenderingMode(.multicolor)
+                .font(.system(size: 11, weight: .bold))
+        } else if activationEngine.isWakeWordEnabled {
+            Circle()
+                .fill(Color.omniAccent)
+                .frame(width: 7, height: 7)
+                .shadow(color: Color.omniAccent.opacity(0.8), radius: 4)
+        } else {
+            Circle()
+                .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
+                .frame(width: 7, height: 7)
+                .shadow(color: (viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber).opacity(0.6), radius: 3)
+        }
+    }
+    
     private var collapsedStatusText: String {
         if activationEngine.isMuted {
             return "Muted (⌥⇧M)"
+        } else if case .error = activationEngine.state {
+            return "Mic Error"
         } else if activationEngine.state == .awake {
-            return "Awake: Yes Boss"
+            return "Yes Boss"
         } else if isVoiceRecording {
             return "Listening..."
         } else if let req = policyGate.activeRequest {
@@ -159,19 +203,27 @@ public struct DynamicIslandContainerView: View {
         .padding(14)
         .frame(width: 440)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.black.opacity(0.88))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.45), radius: 16, y: 8)
+            ZStack {
+                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+                DynamicIslandPalette.surface
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(DynamicIslandPalette.surfaceStroke, lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.55), radius: 18, y: 8)
+        )
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: IslandHeightPreferenceKey.self, value: proxy.size.height + 6)
+            }
         )
     }
     
     private var headerBar: some View {
         HStack {
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 Image(systemName: "sparkles")
                     .symbolRenderingMode(.hierarchical)
                     .foregroundColor(Color.omniAccent)
@@ -179,45 +231,64 @@ public struct DynamicIslandContainerView: View {
                 
                 Text("OmniDesk Assistant")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
-                    .foregroundColor(Color.omniTextPrimary)
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
             }
             
             Spacer()
             
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 // Microphone mute toggle button
                 Button(action: { activationEngine.toggleMute() }) {
                     Image(systemName: activationEngine.isMuted ? "mic.slash.fill" : "mic.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(activationEngine.isMuted ? Color.red : Color.omniTextSecondary)
-                        .padding(5)
-                        .background(Color.white.opacity(0.08))
+                        .foregroundColor(activationEngine.isMuted ? Color.omniRed : DynamicIslandPalette.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(PlainButtonStyle())
                 .help("Toggle microphone listening (⌥⇧M)")
                 
+                // Dashboard & Tasks button
+                Button(action: openDashboard) {
+                    Image(systemName: "checklist")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(DynamicIslandPalette.controlFill)
+                        .clipShape(Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("Open Dashboard & Tasks (⌘D)")
+                
                 // Settings button
                 Button(action: openSettings) {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(Color.omniTextSecondary)
-                        .padding(5)
-                        .background(Color.white.opacity(0.08))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(PlainButtonStyle())
+                .help("Settings & Customization")
                 
                 // Collapse button
                 Button(action: { controller.setExpanded(false) }) {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(Color.omniTextSecondary)
-                        .padding(5)
-                        .background(Color.white.opacity(0.08))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(PlainButtonStyle())
+                .keyboardShortcut(.escape, modifiers: [])
+                .help("Collapse Island (Esc)")
             }
         }
     }
@@ -235,7 +306,7 @@ public struct DynamicIslandContainerView: View {
                     
                     Text("Action Approval Required")
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundColor(Color.omniTextPrimary)
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
                 }
                 
                 Spacer()
@@ -250,14 +321,14 @@ public struct DynamicIslandContainerView: View {
                 .foregroundColor(request.timeoutRemaining <= 10 ? Color.omniRed : Color.omniAmber)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(Color.white.opacity(0.06))
+                .background(DynamicIslandPalette.controlFill)
                 .clipShape(Capsule())
                 
                 Text(request.riskLevel.rawValue.uppercased())
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(Color.omniRed.opacity(0.2))
+                    .background(Color.omniRed.opacity(0.24))
                     .foregroundColor(Color.omniRed)
                     .clipShape(Capsule())
             }
@@ -267,19 +338,19 @@ public struct DynamicIslandContainerView: View {
                 HStack {
                     Text("Tool: \(request.toolName)")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundColor(Color.omniTextSecondary)
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
                     Spacer()
                     Text("ID: \(request.connectorId)")
                         .font(.system(size: 9, design: .monospaced))
-                        .foregroundColor(Color.omniTextMuted)
+                        .foregroundColor(DynamicIslandPalette.textMuted)
                 }
                 
                 Text(request.descriptionText)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(Color.omniTextPrimary)
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.05))
+                    .background(DynamicIslandPalette.inputFill)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
             }
             
@@ -288,13 +359,14 @@ public struct DynamicIslandContainerView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Edit Arguments (JSON):")
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color.omniTextMuted)
+                        .foregroundColor(DynamicIslandPalette.textMuted)
                     
                     TextEditor(text: $editedArgumentsText)
                         .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
                         .frame(height: 55)
                         .padding(4)
-                        .background(Color.black.opacity(0.6))
+                        .background(Color.black.opacity(0.55))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
             }
@@ -305,11 +377,12 @@ public struct DynamicIslandContainerView: View {
                 Button(action: { policyGate.rejectActiveRequest(timedOut: false) }) {
                     Text("Deny (⎋)")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(Color.omniTextSecondary)
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
-                        .background(Color.white.opacity(0.08))
+                        .background(DynamicIslandPalette.controlFill)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(PlainButtonStyle())
                 .keyboardShortcut(.escape, modifiers: [])
@@ -321,8 +394,9 @@ public struct DynamicIslandContainerView: View {
                         .foregroundColor(Color.omniAccent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(Color.omniAccent.opacity(0.15))
+                        .background(Color.omniAccent.opacity(0.20))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(PlainButtonStyle())
                 .keyboardShortcut("e", modifiers: [])
@@ -332,11 +406,12 @@ public struct DynamicIslandContainerView: View {
                     Button(action: { policyGate.allowForSession() }) {
                         Text("Session")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(Color.omniTextSecondary)
+                            .foregroundColor(DynamicIslandPalette.textSecondary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 7)
-                            .background(Color.white.opacity(0.06))
+                            .background(DynamicIslandPalette.controlFill)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
@@ -350,6 +425,7 @@ public struct DynamicIslandContainerView: View {
                         .padding(.vertical, 7)
                         .background(Color.omniEmerald)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(PlainButtonStyle())
                 .keyboardShortcut(.return, modifiers: [])
@@ -362,7 +438,7 @@ public struct DynamicIslandContainerView: View {
                     .foregroundColor(Color.omniAccent)
                 Text("Say \"Confirm\" or \"Cancel\" to respond hands-free")
                     .font(.system(size: 9))
-                    .foregroundColor(Color.omniTextMuted)
+                    .foregroundColor(DynamicIslandPalette.textMuted)
             }
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.top, 2)
@@ -400,72 +476,159 @@ public struct DynamicIslandContainerView: View {
             HStack(spacing: 8) {
                 Button(action: toggleVoiceRecording) {
                     HStack(spacing: 6) {
-                        Image(systemName: isVoiceRecording ? "waveform.circle.fill" : "mic.fill")
+                        Image(systemName: isVoiceRecording ? "stop.circle.fill" : "mic.fill")
                             .foregroundColor(isVoiceRecording ? Color.omniRed : Color.omniAccent)
                             .font(.system(size: 14))
                         
-                        Text(isVoiceRecording ? "Recording Voice..." : "Click to Speak")
+                        Text(isVoiceRecording ? "Stop Speaking" : "Click to Speak")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color.omniTextPrimary)
+                            .foregroundColor(DynamicIslandPalette.textPrimary)
+                        
+                        if isVoiceRecording {
+                            HStack(spacing: 2) {
+                                ForEach(0..<4) { idx in
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Color.omniRed)
+                                        .frame(width: 2, height: max(4, CGFloat(liveAudioLevel * 16) + CGFloat(idx * 2)))
+                                }
+                            }
+                            .frame(height: 14)
+                        }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.06))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(isVoiceRecording ? Color.omniRed.opacity(0.18) : DynamicIslandPalette.controlFill)
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(isVoiceRecording ? Color.omniRed.opacity(0.55) : DynamicIslandPalette.inputStroke, lineWidth: 1)
+                    )
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(PlainButtonStyle())
                 
                 Spacer()
                 
                 // Status indicator
-                Text(statusMessage)
-                    .font(.system(size: 10))
-                    .foregroundColor(Color.omniTextSecondary)
-                    .lineLimit(1)
+                if !statusMessage.isEmpty {
+                    Text(statusMessage)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .lineLimit(1)
+                }
             }
             
             // Text Command Input Field
-            HStack(spacing: 6) {
-                TextField("Ask OmniDesk or type a command...", text: $textInput, onCommit: submitTextCommand)
-                    .textFieldStyle(PlainTextFieldStyle())
-                    .font(.system(size: 12))
-                    .foregroundColor(Color.omniTextPrimary)
-                    .padding(8)
-                    .background(Color.white.opacity(0.05))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                
-                if !textInput.isEmpty {
-                    Button(action: submitTextCommand) {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 16))
-                            .foregroundColor(Color.omniAccent)
+            HStack(spacing: 8) {
+                ZStack(alignment: .leading) {
+                    if textInput.isEmpty {
+                        Text("Ask OmniDesk or type a command...")
+                            .font(.system(size: 12))
+                            .foregroundColor(DynamicIslandPalette.textMuted)
+                            .allowsHitTesting(false)
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    TextField("", text: $textInput)
+                        .textFieldStyle(PlainTextFieldStyle())
+                        .font(.system(size: 12))
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
+                        .focused($isCommandFieldFocused)
+                        .onSubmit {
+                            submitTextCommand()
+                        }
                 }
+                
+                Button(action: submitTextCommand) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundColor(textInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? DynamicIslandPalette.textMuted : Color.omniAccent)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .disabled(textInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("Send command (Return)")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(DynamicIslandPalette.inputFill)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(isCommandFieldFocused ? Color.omniAccent.opacity(0.65) : DynamicIslandPalette.inputStroke, lineWidth: 1)
+            )
+            
+            // Active Error or Permission Banner
+            if let errorMsg = activeDiagnosticMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniAmber)
+                    
+                    Text(errorMsg)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .lineLimit(2)
+                    
+                    Spacer()
+                    
+                    if errorMsg.localizedCaseInsensitiveContains("permission") || errorMsg.localizedCaseInsensitiveContains("Settings") {
+                        Button(action: openPrivacySettings) {
+                            Text("Privacy")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(DynamicIslandPalette.textPrimary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.omniAccent.opacity(0.35))
+                                .clipShape(Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.omniAmber.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(Color.omniAmber.opacity(0.35), lineWidth: 1)
+                )
             }
             
             // Active Voice Transcript Preview
             if !voiceService.recognizedText.isEmpty {
                 Text("\"\(voiceService.recognizedText)\"")
-                    .font(.system(size: 10, design: .rounded))
-                    .foregroundColor(Color.omniTextSecondary)
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundColor(DynamicIslandPalette.textSecondary)
                     .italic()
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(6)
-                    .background(Color.white.opacity(0.03))
+                    .padding(7)
+                    .background(DynamicIslandPalette.inputFill)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
             }
         }
     }
     
+    private var activeDiagnosticMessage: String? {
+        if case .error(let err) = activationEngine.state {
+            return err
+        }
+        if case .permissionDenied(let err) = voiceService.state {
+            return err
+        }
+        return activationEngine.lastErrorMessage
+    }
+    
     private var statusMessage: String {
+        if case .error = activationEngine.state {
+            return "Audio Error"
+        }
         switch viewModel.status {
         case .idle:
-            return ""
+            return activationEngine.state == .processing ? "Transcribing..." : ""
         case .listening:
             return "Listening..."
         case .processing:
-            return "Processing..."
+            return "Thinking..."
         case .actionSuccess(let msg):
             return msg
         case .error(let msg):
@@ -512,7 +675,17 @@ public struct DynamicIslandContainerView: View {
     
     @State private var cancellables = Set<AnyCancellable>()
     
+    private func openDashboard() {
+        DashboardWindowController.shared.show()
+    }
+    
     private func openSettings() {
         SettingsWindowController.shared.show()
+    }
+    
+    private func openPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            NSWorkspace.shared.open(url)
+        }
     }
 }

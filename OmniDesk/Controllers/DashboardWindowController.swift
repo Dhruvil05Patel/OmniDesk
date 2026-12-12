@@ -25,6 +25,7 @@ public final class DashboardWindowController: NSWindowController {
         window.title = "OmniDesk Dashboard"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 540, height: 620)
+        window.appearance = ThemeManager.shared.targetNSAppearance
         window.center()
         
         let hosting = NSHostingController(rootView: DashboardView())
@@ -40,8 +41,11 @@ public final class DashboardWindowController: NSWindowController {
     /// Presents the Dashboard window, centering it and bringing OmniDesk to the foreground.
     public func show() {
         guard let window = self.window else { return }
+        DynamicIslandPanelController.shared.setExpanded(false)
+        window.appearance = ThemeManager.shared.targetNSAppearance
         window.center()
-        window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        window.orderFrontRegardless()
+        window.makeKeyAndOrderFront(nil)
     }
 }
