@@ -16,6 +16,67 @@ private struct IslandHeightPreferenceKey: PreferenceKey {
     }
 }
 
+/// Custom continuous Bezier Dynamic Island silhouette with top concave bezel ears and deep rounded bottom corners.
+struct DynamicIslandNotchShape: Shape, InsettableShape {
+    var topCurveRadius: CGFloat
+    var bottomCornerRadius: CGFloat
+    var insetAmount: CGFloat = 0
+    
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topCurveRadius, bottomCornerRadius) }
+        set {
+            topCurveRadius = newValue.first
+            bottomCornerRadius = newValue.second
+        }
+    }
+    
+    func inset(by amount: CGFloat) -> some InsettableShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+    
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        guard r.width > 4, r.height > 4 else { return Path() }
+        
+        let topR = min(topCurveRadius, min(r.height * 0.35, r.width * 0.22))
+        let botR = min(bottomCornerRadius, min(max(4, r.height - topR), r.width * 0.35))
+        
+        var path = Path()
+        // Outer top-left flare starting flush at top bezel
+        path.move(to: CGPoint(x: r.minX, y: r.minY))
+        // Concave flare curving inward into the left edge
+        path.addQuadCurve(
+            to: CGPoint(x: r.minX + topR, y: r.minY + topR),
+            control: CGPoint(x: r.minX + topR, y: r.minY)
+        )
+        // Left vertical edge down to bottom-left curve
+        path.addLine(to: CGPoint(x: r.minX + topR, y: r.maxY - botR))
+        // Generous rounded bottom-left Dynamic Island curve
+        path.addQuadCurve(
+            to: CGPoint(x: r.minX + topR + botR, y: r.maxY),
+            control: CGPoint(x: r.minX + topR, y: r.maxY)
+        )
+        // Flat bottom edge
+        path.addLine(to: CGPoint(x: r.maxX - topR - botR, y: r.maxY))
+        // Generous rounded bottom-right Dynamic Island curve
+        path.addQuadCurve(
+            to: CGPoint(x: r.maxX - topR, y: r.maxY - botR),
+            control: CGPoint(x: r.maxX - topR, y: r.maxY)
+        )
+        // Right vertical edge up to top-right flare
+        path.addLine(to: CGPoint(x: r.maxX - topR, y: r.minY + topR))
+        // Concave flare outward into top-right bezel
+        path.addQuadCurve(
+            to: CGPoint(x: r.maxX, y: r.minY),
+            control: CGPoint(x: r.maxX - topR, y: r.minY)
+        )
+        path.closeSubpath()
+        return path
+    }
+}
+
 /// Primary resident SwiftUI container rendering the Dynamic Island panel anchored to the notch.
 public struct DynamicIslandContainerView: View {
     @ObservedObject var controller: DynamicIslandPanelController
@@ -94,19 +155,20 @@ public struct DynamicIslandContainerView: View {
     // MARK: - Collapsed Notch Pill View
     
     private var collapsedPillView: some View {
-        HStack(spacing: 6) {
+        let notchShape = DynamicIslandNotchShape(topCurveRadius: 8, bottomCornerRadius: 16)
+        return HStack(spacing: 6) {
             if controller.hasNotch {
                 // Left ear indicator beside hardware camera notch
                 collapsedStatusGlyph
-                    .frame(width: 18, alignment: .leading)
+                    .frame(width: 22, alignment: .center)
                 
-                Spacer(minLength: max(120, controller.activeNotchRect.width))
+                Spacer(minLength: max(120, controller.activeNotchRect.width + 6))
                 
                 // Right ear subtle indicator
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundColor(DynamicIslandPalette.textSecondary)
-                    .frame(width: 18, alignment: .trailing)
+                    .frame(width: 22, alignment: .center)
             } else {
                 // Compact top-bezel virtual Dynamic Island notch
                 HStack(spacing: 6) {
@@ -125,29 +187,21 @@ public struct DynamicIslandContainerView: View {
                     .foregroundColor(DynamicIslandPalette.textSecondary)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            UnevenRoundedRectangle(
-                topLeadingRadius: 0,
-                bottomLeadingRadius: 14,
-                bottomTrailingRadius: 14,
-                topTrailingRadius: 0,
-                style: .continuous
-            )
-            .fill(Color.black)
-            .overlay(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 0,
-                    bottomLeadingRadius: 14,
-                    bottomTrailingRadius: 14,
-                    topTrailingRadius: 0,
-                    style: .continuous
+            notchShape
+                .fill(Color.black)
+                .overlay(
+                    notchShape
+                        .inset(by: 0.5)
+                        .stroke(Color.white.opacity(isHovered ? 0.28 : 0.14), lineWidth: 1)
                 )
-                .stroke(Color.white.opacity(isHovered ? 0.24 : 0.10), lineWidth: 0.75)
-            )
+                .shadow(color: Color.black.opacity(0.45), radius: 3, y: 1)
         )
-        .contentShape(Rectangle())
+        .padding(.bottom, 4)
+        .contentShape(notchShape)
         .onTapGesture {
             controller.setExpanded(true, reason: .pinned)
         }
@@ -220,7 +274,8 @@ public struct DynamicIslandContainerView: View {
     // MARK: - Expanded Island View
     
     private var expandedView: some View {
-        VStack(spacing: 12) {
+        let expandedShape = DynamicIslandNotchShape(topCurveRadius: 10, bottomCornerRadius: 24)
+        return VStack(spacing: 12) {
             // Header Bar (splits cleanly around physical notch when present)
             headerBar
             
@@ -231,9 +286,9 @@ public struct DynamicIslandContainerView: View {
                 standardAssistantBody
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 22)
         .padding(.top, controller.hasNotch ? 8 : 12)
-        .padding(.bottom, 14)
+        .padding(.bottom, 16)
         .frame(width: controller.expandedContentWidth)
         .background(
             ZStack(alignment: .top) {
@@ -244,30 +299,18 @@ public struct DynamicIslandContainerView: View {
                     endPoint: .bottom
                 )
             }
-            .clipShape(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 0,
-                    bottomLeadingRadius: 22,
-                    bottomTrailingRadius: 22,
-                    topTrailingRadius: 0,
-                    style: .continuous
-                )
-            )
+            .clipShape(expandedShape)
             .overlay(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 0,
-                    bottomLeadingRadius: 22,
-                    bottomTrailingRadius: 22,
-                    topTrailingRadius: 0,
-                    style: .continuous
-                )
-                .stroke(DynamicIslandPalette.surfaceStroke, lineWidth: 1)
+                expandedShape
+                    .inset(by: 0.5)
+                    .stroke(DynamicIslandPalette.surfaceStroke, lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(0.55), radius: 18, y: 8)
+            .shadow(color: Color.black.opacity(0.55), radius: 14, y: 6)
         )
+        .padding(.bottom, 8)
         .background(
             GeometryReader { proxy in
-                Color.clear.preference(key: IslandHeightPreferenceKey.self, value: proxy.size.height + 4)
+                Color.clear.preference(key: IslandHeightPreferenceKey.self, value: proxy.size.height + 2)
             }
         )
     }

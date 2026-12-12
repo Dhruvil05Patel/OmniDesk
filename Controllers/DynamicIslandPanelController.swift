@@ -124,7 +124,7 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     @Published public private(set) var hasNotch: Bool = false
     @Published public private(set) var activeNotchRect: NSRect = .zero
     @Published public private(set) var expandedContentHeight: CGFloat = 176
-    @Published public private(set) var expandedContentWidth: CGFloat = 440
+    @Published public private(set) var expandedContentWidth: CGFloat = 460
     @Published public private(set) var isCommandInputActive: Bool = false
     @Published public private(set) var isCursorInsideNotch: Bool = false
     
@@ -269,7 +269,7 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         }
         
         let collapsedSize = targetCollapsedSize(on: screen)
-        let expandedW: CGFloat = hasNotch ? max(460, (screen.notchRect?.width ?? 180) + 260) : 440
+        let expandedW: CGFloat = hasNotch ? max(480, (screen.notchRect?.width ?? 180) + 280) : 460
         if abs(expandedContentWidth - expandedW) > 1 {
             expandedContentWidth = expandedW
         }
@@ -294,9 +294,10 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         if screen.hasHardwareNotch {
             let notchW = screen.notchRect?.width ?? 176
             let notchH = max(32, screen.notchRect?.height ?? menuBarH)
-            return NSSize(width: max(226, notchW + 52), height: notchH)
+            // Include +4pt bottom clearance for unclipped curved corner rim & shadow, plus generous side wings for concave ears
+            return NSSize(width: max(256, notchW + 84), height: notchH + 4)
         } else {
-            return NSSize(width: 164, height: menuBarH)
+            return NSSize(width: 184, height: menuBarH + 4)
         }
     }
     
