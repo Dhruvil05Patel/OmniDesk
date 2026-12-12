@@ -71,3 +71,11 @@ if hasDetectedSpeech && silenceDuration >= silenceCutoffThreshold {
 ## 5. MainViewModel Callback Longevity
 Never attach singleton callbacks (`VoiceActivationEngine.shared.onCommandCaptured`) inside transient view models.
 `MainViewModel` must be a persistent shared singleton (`MainViewModel.shared`) so that opening or closing secondary sheets/windows cannot deallocate the captured `[weak self]` receiver.
+
+---
+
+## 6. VoiceProcessingIO (`560541551`) & Speech Finalization Invariants
+- Never enable `inputNode.setVoiceProcessingEnabled(true)` on a running `AVAudioEngine` (violates `AVAudioIONode.h` and triggers CoreAudio downlink faults).
+- When `VoiceProcessingIO` is active, `outputNode` is automatically switched into voice-processing mode as well; ensure a muted downstream path (`mainMixerNode.outputVolume = 0.0` connected to `outputNode`) is attached before `audioEngine.prepare()`, or default to standard `AUHAL` paired with half-duplex output drain barriers (`WakeAcknowledgementPlayer`) to prevent `vpStrategyManager.mm:626 Error code 560541551` at `ProcessDownlinkAudio`.
+- Never read `@MainActor` properties directly from `installTap` blocks; synchronize tap state through an `os_unfair_lock`-guarded `Sendable` bridge.
+- Never call `recognitionTask?.cancel()` immediately after `recognitionRequest?.endAudio()`; await `result?.isFinal` (bounded by a short timeout) before finishing the recognition task so trailing spoken words are not discarded.
