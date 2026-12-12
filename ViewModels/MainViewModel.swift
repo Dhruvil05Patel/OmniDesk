@@ -18,7 +18,9 @@ enum AssistantStatus: Equatable {
 }
 
 @MainActor
-class MainViewModel: ObservableObject {
+public final class MainViewModel: ObservableObject {
+    
+    public static let shared = MainViewModel()
     
     private let storageKey = "omni_saved_tasks_v1"
     
@@ -32,19 +34,25 @@ class MainViewModel: ObservableObject {
     
     private let aiService = AIService()
     
-    init() {
+    public init() {
         self.tasks = Self.loadStoredTasks()
         setupVoiceActivationEngine()
         setupSafetyGateVoiceBridge()
     }
     
     private func setupVoiceActivationEngine() {
+        guard VoiceActivationEngine.shared.onCommandCaptured == nil || Self.isInitializingShared(self) else {
+            return
+        }
         VoiceActivationEngine.shared.onCommandCaptured = { [weak self] command in
             self?.processVoiceInput(command)
         }
     }
     
     private func setupSafetyGateVoiceBridge() {
+        guard SafetyPolicyGate.shared.onConfirmationPromptRequested == nil || Self.isInitializingShared(self) else {
+            return
+        }
         SafetyPolicyGate.shared.onConfirmationPromptRequested = { [weak self] request in
             guard let self = self else { return }
             DynamicIslandPanelController.shared.setExpanded(true)
@@ -56,6 +64,15 @@ class MainViewModel: ObservableObject {
                 VoiceActivationEngine.shared.beginCommandRecording()
             }
         }
+    }
+    
+    private static var hasCreatedSharedInstance = false
+    private static func isInitializingShared(_ instance: MainViewModel) -> Bool {
+        if !hasCreatedSharedInstance {
+            hasCreatedSharedInstance = true
+            return true
+        }
+        return instance === shared
     }
     
     private static func loadStoredTasks() -> [TodoTask] {
@@ -103,6 +120,9 @@ class MainViewModel: ObservableObject {
         
         guard trimmed.count >= 3 else {
             status = .idle
+            if VoiceActivationEngine.shared.state == .processing {
+                VoiceActivationEngine.shared.transition(to: .listening)
+            }
             return
         }
         
@@ -117,6 +137,9 @@ class MainViewModel: ObservableObject {
         if lowercased == "clear all tasks" || lowercased == "delete all tasks" || lowercased == "clear tasks" {
             tasks.removeAll()
             showTemporaryStatus(.actionSuccess("All tasks cleared."))
+            if VoiceActivationEngine.shared.state == .processing {
+                VoiceActivationEngine.shared.transition(to: .listening)
+            }
             return
         }
         

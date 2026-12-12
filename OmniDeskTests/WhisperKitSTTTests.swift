@@ -10,13 +10,19 @@ import XCTest
 
 final class WhisperKitSTTTests: XCTestCase {
 
+    private var savedConfig: WhisperKitConfig?
+
     override func setUp() {
         super.setUp()
+        savedConfig = WhisperKitEngine.shared.currentConfig()
         MockWhisperTranscriptStore.shared.setMockTranscript(nil)
     }
 
     override func tearDown() {
         MockWhisperTranscriptStore.shared.setMockTranscript(nil)
+        if let savedConfig {
+            WhisperKitEngine.shared.updateConfig(savedConfig)
+        }
         super.tearDown()
     }
 
@@ -99,6 +105,7 @@ final class WhisperKitSTTTests: XCTestCase {
 
     // MARK: - WhisperKitEngine Inference Tests
 
+    @MainActor
     func testWhisperKitEnginePreparationAndAvailability() async throws {
         let engine = WhisperKitEngine.shared
         XCTAssertTrue(engine.isAvailable)
@@ -108,6 +115,7 @@ final class WhisperKitSTTTests: XCTestCase {
         XCTAssertTrue(engine.isAvailable)
     }
 
+    @MainActor
     func testWhisperKitEngineRejectsShortOrSilentAudio() async throws {
         let engine = WhisperKitEngine.shared
         
@@ -122,6 +130,7 @@ final class WhisperKitSTTTests: XCTestCase {
         XCTAssertEqual(resultSilent, "", "Pure silence audio should return an empty string.")
     }
 
+    @MainActor
     func testWhisperKitEngineMultilingualDecoding() async throws {
         let engine = WhisperKitEngine.shared
         
@@ -170,7 +179,7 @@ final class WhisperKitSTTTests: XCTestCase {
         XCTAssertFalse(activeCfg.fallbackToSystemSpeech)
         
         // Reset to balanced defaults
-        engine.setSpeechEngineType(.whisperKit)
+        engine.setSpeechEngineType(.appleSystem)
         engine.setWhisperModelTier(.base)
         engine.setWhisperLanguageOption(.auto)
         engine.setWhisperFallbackToSystem(true)

@@ -403,7 +403,7 @@ struct OmniDeskTests {
         #expect(endAppended.contains("Follow up with recruiter."))
     }
     
-    @Test func testObsidianFileEngineCRUDAndPathJailing() async throws {
+    @Test @MainActor func testObsidianFileEngineCRUDAndPathJailing() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ObsidianTestVault_\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         
@@ -555,7 +555,7 @@ struct OmniDeskTests {
         #expect(escaped == "Hello \\\"World\\\" \\\\ path")
     }
     
-    @Test func testMailMockScriptExecution() async throws {
+    @Test @MainActor func testMailMockScriptExecution() async throws {
         struct MockRunner: AppleScriptRunnerProtocol {
             func execute(script: String) throws -> String {
                 if script.contains("make new outgoing message") {
@@ -643,7 +643,7 @@ struct OmniDeskTests {
         #expect(nonExistentURL == nil)
     }
     
-    @Test func testAppControlListRunningApps() async throws {
+    @Test @MainActor func testAppControlListRunningApps() async throws {
         let connector = AppControlConnector()
         let result = try await connector.execute(
             toolName: "apps_list_running",
@@ -664,7 +664,7 @@ struct OmniDeskTests {
         #expect(apps?.displayName == "Installed macOS Apps & Automation")
     }
     
-    @Test func testAppControlGenericNameValidation() async throws {
+    @Test @MainActor func testAppControlGenericNameValidation() async throws {
         let connector = AppControlConnector()
         do {
             _ = try await connector.execute(

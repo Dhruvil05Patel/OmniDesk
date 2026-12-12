@@ -38,7 +38,7 @@ public struct TTSVoiceConfig: Sendable, Equatable {
         speechRate: 0.46,
         pitchMultiplier: 1.0,
         selectedVoiceIdentifier: nil,
-        isEchoCancellationEnabled: true
+        isEchoCancellationEnabled: false
     )
     
     public init(
@@ -46,7 +46,7 @@ public struct TTSVoiceConfig: Sendable, Equatable {
         speechRate: Float = 0.46,
         pitchMultiplier: Float = 1.0,
         selectedVoiceIdentifier: String? = nil,
-        isEchoCancellationEnabled: Bool = true
+        isEchoCancellationEnabled: Bool = false
     ) {
         self.isVoiceFeedbackEnabled = isVoiceFeedbackEnabled
         self.speechRate = min(max(speechRate, 0.30), 0.65)

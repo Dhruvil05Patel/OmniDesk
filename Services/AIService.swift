@@ -29,13 +29,6 @@ class AIService {
             return nil
         }
         
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OmniDesk/1.0", forHTTPHeaderField: "User-Agent")
-        
         // Compact System Prompt with schema definition
         let systemPrompt = """
         You are an intelligent macOS action classifier and router. Output ONLY valid JSON matching this schema:
@@ -60,11 +53,54 @@ class AIService {
         - Output strictly JSON without explanations or markdown backticks.
         """
         
+        let primaryModel = "qwen/qwen3.8-27b"
+        let fallbackModel = "llama-3.1-8b-instant"
+        
+        let primaryResult = await executeCompletion(
+            url: url,
+            apiKey: apiKey,
+            model: primaryModel,
+            systemPrompt: systemPrompt,
+            userText: trimmed
+        )
+        
+        if let parsed = primaryResult.response {
+            return parsed
+        }
+        
+        if primaryResult.shouldFallbackModel {
+            print("ℹ️ Retrying Groq intent parsing with fallback model '\(fallbackModel)'.")
+            return await executeCompletion(
+                url: url,
+                apiKey: apiKey,
+                model: fallbackModel,
+                systemPrompt: systemPrompt,
+                userText: trimmed
+            ).response
+        }
+        
+        return nil
+    }
+    
+    private func executeCompletion(
+        url: URL,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userText: String
+    ) async -> (response: AIResponse?, shouldFallbackModel: Bool) {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("OmniDesk/1.0", forHTTPHeaderField: "User-Agent")
+        
         let body: [String: Any] = [
-            "model": "qwen/qwen3.8-27b",
+            "model": model,
             "messages": [
                 ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": trimmed]
+                ["role": "user", "content": userText]
             ],
             "response_format": [
                 "type": "json_object"
@@ -74,7 +110,7 @@ class AIService {
         ]
         
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else {
-            return nil
+            return (nil, false)
         }
         request.httpBody = httpBody
         
@@ -84,27 +120,29 @@ class AIService {
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 let errBody = String(data: data, encoding: .utf8) ?? ""
                 print("❌ Groq API error status: \(http.statusCode) - \(errBody)")
-                return nil
+                let modelRejected = (http.statusCode == 400 || http.statusCode == 404)
+                    && (errBody.localizedCaseInsensitiveContains("model") || errBody.localizedCaseInsensitiveContains("not_found"))
+                return (nil, modelRejected)
             }
             
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let choices = json["choices"] as? [[String: Any]],
                   let message = choices.first?["message"] as? [String: Any],
                   let content = message["content"] as? String else {
-                return nil
+                return (nil, false)
             }
             
             // Extract pure JSON substring in case of unexpected wrappers
             let cleanJSON = extractJSONString(from: content)
             guard let jsonData = cleanJSON.data(using: .utf8) else {
-                return nil
+                return (nil, false)
             }
             
-            return try JSONDecoder().decode(AIResponse.self, from: jsonData)
+            return (try JSONDecoder().decode(AIResponse.self, from: jsonData), false)
             
         } catch {
             print("❌ AIService error: \(error.localizedDescription)")
-            return nil
+            return (nil, false)
         }
     }
     

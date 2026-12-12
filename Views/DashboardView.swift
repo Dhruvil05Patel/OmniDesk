@@ -9,8 +9,8 @@ import SwiftUI
 
 struct DashboardView: View {
     
-    @StateObject private var voiceService = VoiceService()
-    @StateObject private var viewModel = MainViewModel()
+    @ObservedObject private var voiceService: VoiceService = .shared
+    @ObservedObject private var viewModel: MainViewModel = .shared
     @ObservedObject private var themeManager = ThemeManager.shared
     @ObservedObject private var policyGate = SafetyPolicyGate.shared
     @State private var showSettingsSheet: Bool = false
@@ -67,6 +67,7 @@ struct DashboardView: View {
                                 Circle()
                                     .stroke(Color.omniBorder, lineWidth: 1)
                             )
+                            .contentShape(Circle())
                     }
                     .buttonStyle(PlainButtonStyle())
                     .focusable(false)
@@ -248,10 +249,12 @@ struct SettingsView: View {
                     
                     Spacer()
                     
-                    Button(action: { dismiss() }) {
+                    Button(action: closeSettings) {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
+                            .font(.system(size: 16))
                             .foregroundColor(Color.omniTextMuted)
+                            .padding(4)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(PlainButtonStyle())
                     .focusable(false)
@@ -475,8 +478,10 @@ struct SettingsView: View {
                             .font(.system(size: 9.5))
                             .foregroundColor(Color.omniAccent)
                         Text(whisperConfig.selectedEngine == .whisperKit
-                             ? "100% On-Device: Audio is tokenized in local RAM via Apple Neural Engine (ANE). Zero bytes sent to cloud."
-                             : "System dictation may send audio fragments to Apple servers when offline models are uninstalled.")
+                             ? (WhisperKitEngine.shared.hasModelWeightsLoaded
+                                ? "100% On-Device: Audio is tokenized in local RAM via Apple Neural Engine (ANE). Zero bytes sent to cloud."
+                                : "Local Whisper weights not bundled yet — automatically using Apple System Speech so commands transcribe cleanly.")
+                             : "Native Apple Speech recognition active. On-device or Siri dictation depending on macOS locale availability.")
                             .font(.system(size: 9.5))
                             .foregroundColor(Color.omniTextMuted)
                             .lineSpacing(2)
@@ -647,6 +652,7 @@ struct SettingsView: View {
                                         lineWidth: themeManager.currentTheme == theme ? 1.5 : 1
                                     )
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(PlainButtonStyle())
                         .focusable(false)
@@ -714,7 +720,7 @@ struct SettingsView: View {
                     .foregroundColor(Color.omniTextMuted)
                 
                 Button(action: {
-                    dismiss()
+                    closeSettings()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         Task {
                             _ = try? await ActionHandler.shared.dispatchTool(
@@ -746,16 +752,24 @@ struct SettingsView: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(Color.omniBorder, lineWidth: 1)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(PlainButtonStyle())
             }
             .minimalCard(padding: 14, cornerRadius: 10)
         }
         .padding(18)
-        .frame(width: 380)
+        .frame(maxWidth: .infinity)
         }
-        .frame(maxHeight: 520)
+        .frame(minWidth: 440, idealWidth: 456, maxWidth: 520, minHeight: 480, idealHeight: 540, maxHeight: 640)
         .background(Color.omniBackground.ignoresSafeArea())
+    }
+    
+    private func closeSettings() {
+        dismiss()
+        if SettingsWindowController.shared.window?.isVisible == true {
+            SettingsWindowController.shared.window?.close()
+        }
     }
 }
 

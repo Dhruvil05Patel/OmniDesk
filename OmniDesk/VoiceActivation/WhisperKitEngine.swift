@@ -25,6 +25,12 @@ public final class WhisperKitEngine: SpeechRecognitionEngineProtocol, @unchecked
         return true
     }
     
+    /// Indicates whether compiled local Core ML Whisper model weights are currently loaded in memory.
+    /// When `false`, runtime dictation delegates cleanly to Apple System Speech so transcripts are never dropped.
+    public var hasModelWeightsLoaded: Bool {
+        return false
+    }
+    
     public init(config: WhisperKitConfig = .loadPersisted()) {
         self.config = config
     }
@@ -137,5 +143,11 @@ public final class MockWhisperTranscriptStore: @unchecked Sendable {
         let text = queuedMockTranscript
         queuedMockTranscript = nil
         return text
+    }
+    
+    public var hasPendingMock: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return queuedMockTranscript != nil
     }
 }

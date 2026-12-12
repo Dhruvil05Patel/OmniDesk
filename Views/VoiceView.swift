@@ -9,12 +9,17 @@ import SwiftUI
 
 struct VoiceView: View {
     @ObservedObject var voiceService: VoiceService
+    @ObservedObject private var activationEngine: VoiceActivationEngine = .shared
     let onCommitTranscript: (String) -> Void
     
     @State private var isHoveringMic: Bool = false
     
     var isRecording: Bool {
-        voiceService.state == .recording
+        voiceService.state == .recording || activationEngine.state == .recording
+    }
+    
+    private var liveLevel: Float {
+        max(voiceService.audioLevel, activationEngine.audioLevel)
     }
     
     var body: some View {
@@ -49,7 +54,7 @@ struct VoiceView: View {
             HStack(spacing: 5) {
                 ForEach(0..<15) { index in
                     MinimalWaveformBar(
-                        level: voiceService.audioLevel,
+                        level: liveLevel,
                         index: index,
                         isRecording: isRecording
                     )
@@ -60,7 +65,13 @@ struct VoiceView: View {
             
             // Live Transcription Surface
             VStack(alignment: .leading, spacing: 4) {
-                if voiceService.recognizedText.isEmpty {
+                if let errorNotice = activeErrorNotice {
+                    Text(errorNotice)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniAmber)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                } else if voiceService.recognizedText.isEmpty {
                     Text(isRecording ? "Listening to your voice..." : "Click microphone or press Space to capture voice command...")
                         .font(.system(size: 13, weight: .regular))
                         .foregroundColor(Color.omniTextMuted)
@@ -116,6 +127,7 @@ struct VoiceView: View {
                     radius: 6,
                     y: 2
                 )
+                .contentShape(Capsule())
             }
             .buttonStyle(PlainButtonStyle())
             .focusable(false)
@@ -129,13 +141,21 @@ struct VoiceView: View {
     }
     
     private func handleVoiceToggle() {
-        if voiceService.state == .recording {
-            let capturedText = voiceService.recognizedText
-            voiceService.stopRecording()
-            onCommitTranscript(capturedText)
+        if isRecording {
+            activationEngine.concludeCommandRecording()
         } else {
-            voiceService.startRecording()
+            activationEngine.beginCommandRecording()
         }
+    }
+    
+    private var activeErrorNotice: String? {
+        if case .error(let msg) = activationEngine.state {
+            return msg
+        }
+        if case .permissionDenied(let msg) = voiceService.state {
+            return msg
+        }
+        return activationEngine.lastErrorMessage
     }
     
     private var statusDotColor: Color {

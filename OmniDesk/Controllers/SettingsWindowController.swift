@@ -17,17 +17,22 @@ public final class SettingsWindowController: NSWindowController {
     
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 480),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 456, height: 540),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "OmniDesk Settings"
         window.isReleasedWhenClosed = false
-        window.center()
+        window.minSize = NSSize(width: 440, height: 480)
+        window.maxSize = NSSize(width: 560, height: 760)
+        window.appearance = ThemeManager.shared.targetNSAppearance
         
         let hosting = NSHostingController(rootView: SettingsView())
+        hosting.sizingOptions = [.preferredContentSize]
         window.contentViewController = hosting
+        window.setContentSize(NSSize(width: 456, height: 540))
+        window.center()
         
         super.init(window: window)
     }
@@ -39,8 +44,15 @@ public final class SettingsWindowController: NSWindowController {
     /// Presents the Settings window, centering it and activating the application.
     public func show() {
         guard let window = self.window else { return }
+        DynamicIslandPanelController.shared.setExpanded(false, reason: .collapsed)
+        window.appearance = ThemeManager.shared.targetNSAppearance
+        if window.frame.height < 480 || window.frame.width < 440 {
+            window.setContentSize(NSSize(width: 456, height: 540))
+        }
         window.center()
-        window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        window.orderFrontRegardless()
+        window.makeKeyAndOrderFront(nil)
+        window.appearance = ThemeManager.shared.targetNSAppearance
     }
 }
