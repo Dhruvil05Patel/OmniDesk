@@ -759,11 +759,10 @@ struct SettingsView: View {
             .minimalCard(padding: 14, cornerRadius: 10)
         }
         .padding(18)
-        .frame(width: 436)
+        .frame(maxWidth: .infinity)
         }
-        .frame(minWidth: 436, maxHeight: 540)
+        .frame(minWidth: 440, idealWidth: 456, maxWidth: 520, minHeight: 480, idealHeight: 540, maxHeight: 640)
         .background(Color.omniBackground.ignoresSafeArea())
-        .preferredColorScheme(themeManager.currentTheme.colorScheme)
     }
     
     private func closeSettings() {
