@@ -114,6 +114,12 @@ struct DashboardView: View {
                         viewModel.processVoiceInput(transcript)
                     }
                     
+                    // Assistant Response & Tool Trace Card
+                    if !viewModel.latestAssistantReply.isEmpty || !viewModel.latestToolTrace.isEmpty {
+                        assistantResponseCard
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                    
                     // Task Management Section
                     TaskListView(viewModel: viewModel)
                 }
@@ -221,6 +227,103 @@ struct DashboardView: View {
         case .error:
             return Color.omniAmber.opacity(0.15)
         }
+    }
+    
+    private var assistantResponseCard: some View {
+        let trimmedReply = viewModel.latestAssistantReply.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 12) {
+            // Card Header
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: "sparkles")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(Color.omniAccent)
+                    
+                    Text("Assistant Response")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundColor(Color.omniTextPrimary)
+                    
+                    if viewModel.hasActiveConversation {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.omniEmerald)
+                                .frame(width: 5, height: 5)
+                            Text("Context active")
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundColor(Color.omniTextSecondary)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.omniPillBackground)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.omniBorder, lineWidth: 1)
+                        )
+                    }
+                }
+                
+                Spacer()
+                
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        viewModel.resetConversation()
+                    }
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("New Chat")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(Color.omniTextSecondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.omniPillBackground)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.omniBorder, lineWidth: 1)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .focusable(false)
+                .keyboardShortcut("k", modifiers: .command)
+                .help("Clear conversation history (⌘K)")
+                .accessibilityLabel("New Chat")
+                .accessibilityHint("Clears the assistant response and conversation history")
+            }
+            
+            // Tool Execution Trace Chips
+            if !viewModel.latestToolTrace.isEmpty {
+                AgentToolTraceStrip(steps: viewModel.latestToolTrace, style: .dashboard)
+            }
+            
+            // Selectable Reply Body
+            if !trimmedReply.isEmpty {
+                Text(trimmedReply)
+                    .font(.system(size: 13, weight: .regular))
+                    .lineSpacing(3)
+                    .foregroundColor(Color.omniTextPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.omniInputSurface)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color.omniBorder, lineWidth: 1)
+                    )
+                    .accessibilityLabel("Assistant reply")
+            }
+        }
+        .minimalCard(padding: 18, cornerRadius: 14)
+        .animation(.easeInOut(duration: 0.18), value: viewModel.latestAssistantReply)
+        .animation(.easeInOut(duration: 0.18), value: viewModel.latestToolTrace.count)
     }
 }
 
