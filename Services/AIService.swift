@@ -29,9 +29,16 @@ class AIService {
             return nil
         }
         
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.timeZone = .current
+        dateFormatter.dateFormat = "yyyy-MM-dd"
+        let currentDateStr = dateFormatter.string(from: Date())
+        
         // Compact System Prompt with schema definition
         let systemPrompt = """
-        You are an intelligent macOS action classifier and router. Output ONLY valid JSON matching this schema:
+        You are an intelligent macOS action classifier and router. Current local date: \(currentDateStr).
+        Output ONLY valid JSON matching this schema:
         {
           "intent": "create_task" | "create_calendar_event" | "send_email" | "create_email_draft" | "search_email" | "launch_app" | "close_app" | "search_notes" | "create_note" | "unknown",
           "title": "concise summary string or null",
@@ -54,7 +61,7 @@ class AIService {
         """
         
         let primaryModel = "qwen/qwen3.8-27b"
-        let fallbackModel = "llama-3.1-8b-instant"
+        let fallbackModel = "openai/gpt-oss-120b"
         
         let primaryResult = await executeCompletion(
             url: url,
@@ -223,12 +230,19 @@ class AIService {
 /// Groq OpenAI-compatible multi-turn tool-calling HTTP transport.
 public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unchecked Sendable {
     
-    public static let defaultPrimaryModel = "llama-3.3-70b-versatile"
-    public static let defaultFallbackModel = "llama-3.1-8b-instant"
+    public static let defaultPrimaryModel = "qwen/qwen3.8-27b"
+    public static let defaultFallbackModel = "openai/gpt-oss-120b"
+    public static let defaultCandidateModels = [
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "llama-3.1-8b-instant"
+    ]
     public static let defaultEndpointString = "https://api.groq.com/openai/v1/chat/completions"
     
     public let primaryModel: String
     public let fallbackModel: String
+    private let candidateModels: [String]
     private let endpointURL: URL?
     private let session: URLSession
     private let apiKeyProvider: @Sendable () -> String?
@@ -249,6 +263,13 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
             self.primaryModel = Self.defaultPrimaryModel
         }
         self.fallbackModel = fallbackModel
+        var ordered: [String] = []
+        for candidate in [self.primaryModel, fallbackModel] + Self.defaultCandidateModels {
+            if !candidate.isEmpty && !ordered.contains(candidate) {
+                ordered.append(candidate)
+            }
+        }
+        self.candidateModels = ordered
         self.endpointURL = endpointURL
         self.session = session
         self.apiKeyProvider = apiKeyProvider ?? { AIService.resolveGroqApiKey() }
@@ -265,25 +286,25 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
             throw AgentTransportError.invalidURL
         }
         
-        do {
-            return try await performRequest(
-                url: url,
-                apiKey: apiKey,
-                model: primaryModel,
-                messages: messages,
-                tools: tools
-            )
-        } catch let AgentTransportError.httpError(statusCode, body)
-            where (statusCode == 400 || statusCode == 404) && primaryModel != fallbackModel {
-            print("ℹ️ Groq model '\(primaryModel)' returned HTTP \(statusCode) (\(body)). Retrying with '\(fallbackModel)'.")
-            return try await performRequest(
-                url: url,
-                apiKey: apiKey,
-                model: fallbackModel,
-                messages: messages,
-                tools: tools
-            )
+        var lastError: Error?
+        for (index, model) in candidateModels.enumerated() {
+            do {
+                return try await performRequest(
+                    url: url,
+                    apiKey: apiKey,
+                    model: model,
+                    messages: messages,
+                    tools: tools
+                )
+            } catch let AgentTransportError.httpError(statusCode, body)
+                where (statusCode == 400 || statusCode == 404) && index < candidateModels.count - 1 {
+                print("ℹ️ Groq model '\(model)' returned HTTP \(statusCode) (\(body)). Retrying next available model.")
+                lastError = AgentTransportError.httpError(statusCode: statusCode, body: body)
+                continue
+            }
         }
+        
+        throw lastError ?? AgentTransportError.invalidResponse("All candidate Groq models failed.")
     }
     
     private func performRequest(
@@ -384,7 +405,8 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
         
         let finishReason = firstChoice["finish_reason"] as? String
         let rawContent = message["content"] as? String
-        let trimmedContent = rawContent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedContent = rawContent.map { Self.stripReasoningTags(from: $0) }
+        let trimmedContent = strippedContent?.trimmingCharacters(in: .whitespacesAndNewlines)
         let content = (trimmedContent?.isEmpty == false) ? trimmedContent : nil
         
         var parsedCalls: [AgentToolCall] = []
@@ -445,6 +467,16 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
             modelUsed: modelUsed,
             finishReason: finishReason
         )
+    }
+    
+    /// Strips `<think>...</think>` reasoning blocks emitted by reasoning-capable models before UI/TTS display.
+    public static func stripReasoningTags(from text: String) -> String {
+        var result = text
+        while let openRange = result.range(of: "<think>", options: [.caseInsensitive]),
+              let closeRange = result.range(of: "</think>", options: [.caseInsensitive], range: openRange.upperBound..<result.endIndex) {
+            result.removeSubrange(openRange.lowerBound..<closeRange.upperBound)
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

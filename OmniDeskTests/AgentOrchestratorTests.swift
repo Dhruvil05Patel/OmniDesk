@@ -1048,5 +1048,27 @@ struct AgentOrchestratorTests {
         #expect(!spoken.contains("**"))
         #expect(!spoken.contains("`"))
         #expect(spoken.count <= 60)
+
+        // 8g. GroqToolTransport reasoning tag stripping & default model verification
+        #expect(GroqToolTransport.defaultPrimaryModel == "qwen/qwen3.8-27b")
+        #expect(GroqToolTransport.defaultCandidateModels.contains("openai/gpt-oss-120b"))
+        let thinkPayload = """
+        {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "<think>Internal reasoning about tasks.</think>You have 2 open tasks and Notes is open."
+              },
+              "finish_reason": "stop"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let parsedThink = try GroqToolTransport.parseTurnResponse(
+            data: thinkPayload,
+            modelUsed: GroqToolTransport.defaultPrimaryModel
+        )
+        #expect(parsedThink.content == "You have 2 open tasks and Notes is open.")
     }
 }

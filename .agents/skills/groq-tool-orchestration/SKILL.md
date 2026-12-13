@@ -47,7 +47,7 @@ func toGroqToolDictionary() -> [String: Any] {
 - Always enforce an explicit `maxSteps` ceiling (default `5`) so malformed or repetitive tool calls cannot spin forever or exhaust tokens.
 - Keep rolling session memory capped (`maxConversationMessages = 16`) with an idle TTL (`idleResetInterval = 300s`).
 - Inject current local date/time (`ISO8601` + weekday) in the system prompt on every request so natural-language schedules (`"tomorrow at 3"`, `"next Friday"`) resolve reliably.
-- Use `llama-3.3-70b-versatile` as primary tool-calling model and automatically retry once with `llama-3.1-8b-instant` on HTTP `400`/`404` model rejection or incompatibility.
+- Use `qwen/qwen3.8-27b` as primary tool-calling model and automatically retry across fallback candidates (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `llama-3.1-8b-instant`) on HTTP `400`/`404` model rejection or incompatibility.
 
 ## 3. Zero-Trust `SafetyPolicyGate` Continuation & Argument Editing
 
