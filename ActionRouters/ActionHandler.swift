@@ -8,6 +8,19 @@
 import Foundation
 import Combine
 
+/// Structured tool execution outcome carrying connector provenance and risk metadata.
+public struct ToolExecutionOutcome: Sendable {
+    public let result: ToolResult
+    public let connectorId: String
+    public let riskLevel: ActionRiskLevel
+    
+    public init(result: ToolResult, connectorId: String, riskLevel: ActionRiskLevel) {
+        self.result = result
+        self.connectorId = connectorId
+        self.riskLevel = riskLevel
+    }
+}
+
 /// Central coordinator that routes user intents and agent tool dispatches to registered connectors.
 public final class ActionHandler: @unchecked Sendable {
     
@@ -39,6 +52,9 @@ public final class ActionHandler: @unchecked Sendable {
         
         let apps = AppControlConnector()
         register(connector: apps)
+        
+        let tasks = TaskConnector()
+        register(connector: tasks)
     }
     
     public func register(connector: any Connector) {
@@ -59,49 +75,78 @@ public final class ActionHandler: @unchecked Sendable {
         return Array(self.connectors.values)
     }
     
-    /// Executes a tool on a specific connector by ID.
-    public func executeTool(connectorId: String, toolName: String, arguments: [String: Any]) async throws -> ToolResult {
+    /// Builds the deterministic OpenAI / Groq `tools` JSON array across all registered connectors.
+    public func groqToolsPayload() -> [[String: Any]] {
+        allConnectors
+            .sorted { $0.id < $1.id }
+            .flatMap { $0.tools }
+            .map { $0.toGroqToolDictionary() }
+    }
+    
+    /// Looks up the owning connector ID and risk classification for a globally registered tool name.
+    public func toolMetadata(named toolName: String) -> (connectorId: String, riskLevel: ActionRiskLevel)? {
+        for connector in allConnectors {
+            if let toolDef = connector.tools.first(where: { $0.name == toolName }) {
+                return (connector.id, toolDef.riskLevel)
+            }
+        }
+        return nil
+    }
+    
+    /// Executes a tool on a specific connector by ID and returns full execution metadata.
+    public func executeToolWithOutcome(connectorId: String, toolName: String, arguments: [String: Any]) async throws -> ToolExecutionOutcome {
         guard let connector = connector(for: connectorId) else {
             throw ConnectorError.targetNotFound(identifier: "Connector '\(connectorId)' is not registered.")
         }
         guard let toolDef = connector.tools.first(where: { $0.name == toolName }) else {
             throw ConnectorError.targetNotFound(identifier: "Tool '\(toolName)' not found in connector '\(connectorId)'.")
         }
-        return try await executeWithPolicy(connector: connector, tool: toolDef, arguments: arguments)
+        return try await executeWithPolicyOutcome(connector: connector, tool: toolDef, arguments: arguments)
     }
     
-    /// Dispatches a tool by its global name across all registered connectors.
-    public func dispatchTool(named toolName: String, arguments: [String: Any]) async throws -> ToolResult {
+    /// Executes a tool on a specific connector by ID.
+    public func executeTool(connectorId: String, toolName: String, arguments: [String: Any]) async throws -> ToolResult {
+        try await executeToolWithOutcome(connectorId: connectorId, toolName: toolName, arguments: arguments).result
+    }
+    
+    /// Dispatches a tool by its global name across all registered connectors and returns full execution metadata.
+    public func dispatchToolWithOutcome(named toolName: String, arguments: [String: Any]) async throws -> ToolExecutionOutcome {
         let active = allConnectors
         for connector in active {
             if let toolDef = connector.tools.first(where: { $0.name == toolName }) {
-                return try await executeWithPolicy(connector: connector, tool: toolDef, arguments: arguments)
+                return try await executeWithPolicyOutcome(connector: connector, tool: toolDef, arguments: arguments)
             }
         }
         throw ConnectorError.targetNotFound(identifier: "No connector provides tool '\(toolName)'")
     }
     
-    private func executeWithPolicy(
+    /// Dispatches a tool by its global name across all registered connectors.
+    public func dispatchTool(named toolName: String, arguments: [String: Any]) async throws -> ToolResult {
+        try await dispatchToolWithOutcome(named: toolName, arguments: arguments).result
+    }
+    
+    private func executeWithPolicyOutcome(
         connector: any Connector,
         tool: ToolDefinition,
         arguments: [String: Any]
-    ) async throws -> ToolResult {
+    ) async throws -> ToolExecutionOutcome {
         let startTime = CFAbsoluteTimeGetCurrent()
         
-        let approval = await policyGate.evaluatePolicy(
+        let decision = await policyGate.evaluatePolicyWithDecision(
             connector: connector,
             tool: tool,
             arguments: arguments
         )
+        let effectiveArguments = decision.modifiedArguments ?? arguments
         
-        guard approval.isApproved else {
+        guard decision.status.isApproved else {
             let duration = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
             auditLogger.record(
                 connectorId: connector.id,
                 toolName: tool.name,
-                arguments: arguments,
+                arguments: effectiveArguments,
                 riskLevel: tool.riskLevel,
-                approvalStatus: approval,
+                approvalStatus: decision.status,
                 durationMs: duration,
                 success: false,
                 errorMessage: "Action rejected by user."
@@ -110,27 +155,27 @@ public final class ActionHandler: @unchecked Sendable {
         }
         
         do {
-            let result = try await connector.execute(toolName: tool.name, arguments: arguments)
+            let result = try await connector.execute(toolName: tool.name, arguments: effectiveArguments)
             let duration = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
             auditLogger.record(
                 connectorId: connector.id,
                 toolName: tool.name,
-                arguments: arguments,
+                arguments: effectiveArguments,
                 riskLevel: tool.riskLevel,
-                approvalStatus: approval,
+                approvalStatus: decision.status,
                 durationMs: duration,
                 success: result.success,
                 errorMessage: result.error
             )
-            return result
+            return ToolExecutionOutcome(result: result, connectorId: connector.id, riskLevel: tool.riskLevel)
         } catch {
             let duration = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
             auditLogger.record(
                 connectorId: connector.id,
                 toolName: tool.name,
-                arguments: arguments,
+                arguments: effectiveArguments,
                 riskLevel: tool.riskLevel,
-                approvalStatus: approval,
+                approvalStatus: decision.status,
                 durationMs: duration,
                 success: false,
                 errorMessage: error.localizedDescription

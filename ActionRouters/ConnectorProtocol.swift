@@ -57,6 +57,41 @@ public struct ToolDefinition: Identifiable, Codable, Sendable {
     }
 }
 
+extension ToolDefinition {
+    /// Converts this `ToolDefinition` into an OpenAI / Groq function-calling tool dictionary.
+    public nonisolated func toGroqToolDictionary() -> [String: Any] {
+        var propertiesDict: [String: Any] = [:]
+        if let props = parameters.properties {
+            for (key, prop) in props {
+                var schema: [String: Any] = [
+                    "type": prop.type,
+                    "description": prop.description
+                ]
+                if let items = prop.items, !items.isEmpty {
+                    schema["items"] = items
+                } else if prop.type == "array" {
+                    schema["items"] = ["type": "string"]
+                }
+                propertiesDict[key] = schema
+            }
+        }
+        
+        let schemaType = parameters.type.isEmpty ? "object" : parameters.type
+        return [
+            "type": "function",
+            "function": [
+                "name": name,
+                "description": description,
+                "parameters": [
+                    "type": schemaType,
+                    "properties": propertiesDict,
+                    "required": parameters.required ?? []
+                ]
+            ]
+        ]
+    }
+}
+
 /// Type-erased JSON-compatible value representation for structured responses.
 public enum AnyCodableValue: Codable, Sendable, Equatable {
     case string(String)
@@ -67,7 +102,7 @@ public enum AnyCodableValue: Codable, Sendable, Equatable {
     case dictionary([String: AnyCodableValue])
     case null
     
-    public init(_ value: Any?) {
+    public nonisolated init(_ value: Any?) {
         guard let value = value else {
             self = .null
             return
@@ -156,6 +191,19 @@ public enum AnyCodableValue: Codable, Sendable, Equatable {
                 guard let codingKey = DynamicCodingKey(stringValue: key) else { continue }
                 try container.encode(val, forKey: codingKey)
             }
+        }
+    }
+    
+    /// Converts this `AnyCodableValue` into Foundation JSON-compatible objects (`String`, `Int`, `Double`, `Bool`, `[Any]`, `[String: Any]`, `NSNull`).
+    public nonisolated var foundationValue: Any {
+        switch self {
+        case .string(let s): return s
+        case .int(let i): return i
+        case .double(let d): return d
+        case .bool(let b): return b
+        case .array(let a): return a.map { $0.foundationValue }
+        case .dictionary(let d): return d.mapValues { $0.foundationValue }
+        case .null: return NSNull()
         }
     }
 }

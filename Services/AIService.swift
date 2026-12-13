@@ -165,6 +165,11 @@ class AIService {
     }
     
     private func resolveApiKey() -> String? {
+        Self.resolveGroqApiKey()
+    }
+    
+    /// Resolves the Groq API key from Info.plist, environment variables, or local Secrets.xcconfig.
+    public nonisolated static func resolveGroqApiKey() -> String? {
         // 1. Info.plist from Bundle.main or Bundle(for: AIService.self)
         let mainBundleKey = Bundle.main.object(forInfoDictionaryKey: "GROQ_API_KEY") as? String
         if let key = mainBundleKey, !key.isEmpty, !key.hasPrefix("$(") {
@@ -199,7 +204,7 @@ class AIService {
         return nil
     }
     
-    private func parseKeyFromConfig(path: String) -> String? {
+    private nonisolated static func parseKeyFromConfig(path: String) -> String? {
         guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         for line in content.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -212,6 +217,234 @@ class AIService {
             }
         }
         return nil
+    }
+}
+
+/// Groq OpenAI-compatible multi-turn tool-calling HTTP transport.
+public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unchecked Sendable {
+    
+    public static let defaultPrimaryModel = "llama-3.3-70b-versatile"
+    public static let defaultFallbackModel = "llama-3.1-8b-instant"
+    public static let defaultEndpointString = "https://api.groq.com/openai/v1/chat/completions"
+    
+    public let primaryModel: String
+    public let fallbackModel: String
+    private let endpointURL: URL?
+    private let session: URLSession
+    private let apiKeyProvider: @Sendable () -> String?
+    
+    public init(
+        primaryModel: String? = nil,
+        fallbackModel: String = GroqToolTransport.defaultFallbackModel,
+        endpointURL: URL? = URL(string: GroqToolTransport.defaultEndpointString),
+        session: URLSession = .shared,
+        apiKeyProvider: (@Sendable () -> String?)? = nil
+    ) {
+        let envOrDefaultsModel = primaryModel
+            ?? ProcessInfo.processInfo.environment["OMNI_GROQ_TOOL_MODEL"]
+            ?? UserDefaults.standard.string(forKey: "omni_groq_tool_model")
+        if let configured = envOrDefaultsModel?.trimmingCharacters(in: .whitespacesAndNewlines), !configured.isEmpty {
+            self.primaryModel = configured
+        } else {
+            self.primaryModel = Self.defaultPrimaryModel
+        }
+        self.fallbackModel = fallbackModel
+        self.endpointURL = endpointURL
+        self.session = session
+        self.apiKeyProvider = apiKeyProvider ?? { AIService.resolveGroqApiKey() }
+    }
+    
+    public func completeTurn(
+        messages: [AgentMessage],
+        tools: [[String: Any]]
+    ) async throws -> AgentTurnResponse {
+        guard let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
+            throw AgentTransportError.missingAPIKey
+        }
+        guard let url = endpointURL ?? URL(string: Self.defaultEndpointString) else {
+            throw AgentTransportError.invalidURL
+        }
+        
+        do {
+            return try await performRequest(
+                url: url,
+                apiKey: apiKey,
+                model: primaryModel,
+                messages: messages,
+                tools: tools
+            )
+        } catch let AgentTransportError.httpError(statusCode, body)
+            where (statusCode == 400 || statusCode == 404) && primaryModel != fallbackModel {
+            print("ℹ️ Groq model '\(primaryModel)' returned HTTP \(statusCode) (\(body)). Retrying with '\(fallbackModel)'.")
+            return try await performRequest(
+                url: url,
+                apiKey: apiKey,
+                model: fallbackModel,
+                messages: messages,
+                tools: tools
+            )
+        }
+    }
+    
+    private func performRequest(
+        url: URL,
+        apiKey: String,
+        model: String,
+        messages: [AgentMessage],
+        tools: [[String: Any]]
+    ) async throws -> AgentTurnResponse {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("OmniDesk/1.0", forHTTPHeaderField: "User-Agent")
+        
+        var body: [String: Any] = [
+            "model": model,
+            "messages": messages.map { Self.serializeMessage($0) },
+            "max_tokens": 700,
+            "temperature": 0.2
+        ]
+        if !tools.isEmpty {
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        }
+        
+        guard JSONSerialization.isValidJSONObject(body),
+              let httpBody = try? JSONSerialization.data(withJSONObject: body) else {
+            throw AgentTransportError.invalidResponse("Failed to serialize request JSON payload.")
+        }
+        request.httpBody = httpBody
+        
+        let (data, response) = try await session.data(for: request)
+        
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            let errBody = String(data: data, encoding: .utf8) ?? ""
+            throw AgentTransportError.httpError(statusCode: http.statusCode, body: errBody)
+        }
+        
+        return try Self.parseTurnResponse(data: data, modelUsed: model)
+    }
+    
+    public static func serializeMessage(_ message: AgentMessage) -> [String: Any] {
+        var dict: [String: Any] = [
+            "role": message.role.rawValue
+        ]
+        
+        switch message.role {
+        case .system, .user:
+            dict["content"] = message.content ?? ""
+            
+        case .assistant:
+            dict["content"] = message.content ?? ""
+            if let toolCalls = message.toolCalls, !toolCalls.isEmpty {
+                dict["tool_calls"] = toolCalls.map { call -> [String: Any] in
+                    let argsJSON: String
+                    if let raw = call.rawArgumentsJSON, !raw.isEmpty {
+                        argsJSON = raw
+                    } else if JSONSerialization.isValidJSONObject(call.foundationArguments),
+                              let data = try? JSONSerialization.data(withJSONObject: call.foundationArguments, options: [.sortedKeys]),
+                              let str = String(data: data, encoding: .utf8) {
+                        argsJSON = str
+                    } else {
+                        argsJSON = "{}"
+                    }
+                    return [
+                        "id": call.id,
+                        "type": "function",
+                        "function": [
+                            "name": call.name,
+                            "arguments": argsJSON
+                        ]
+                    ]
+                }
+            }
+            
+        case .tool:
+            dict["content"] = message.content ?? ""
+            if let toolCallId = message.toolCallId {
+                dict["tool_call_id"] = toolCallId
+            }
+            if let name = message.name {
+                dict["name"] = name
+            }
+        }
+        
+        return dict
+    }
+    
+    public static func parseTurnResponse(data: Data, modelUsed: String) throws -> AgentTurnResponse {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let firstChoice = choices.first,
+              let message = firstChoice["message"] as? [String: Any] else {
+            throw AgentTransportError.invalidResponse("Missing choices[0].message in Groq response.")
+        }
+        
+        let finishReason = firstChoice["finish_reason"] as? String
+        let rawContent = message["content"] as? String
+        let trimmedContent = rawContent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = (trimmedContent?.isEmpty == false) ? trimmedContent : nil
+        
+        var parsedCalls: [AgentToolCall] = []
+        if let rawToolCalls = message["tool_calls"] as? [[String: Any]] {
+            for rawCall in rawToolCalls {
+                guard let function = rawCall["function"] as? [String: Any],
+                      let name = function["name"] as? String,
+                      !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    continue
+                }
+                let rawCallId = (rawCall["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedId: String
+                if let rawCallId, !rawCallId.isEmpty {
+                    resolvedId = rawCallId
+                } else {
+                    resolvedId = UUID().uuidString
+                }
+                
+                var parsedArgs: [String: AnyCodableValue] = [:]
+                var rawArgsString: String? = nil
+                var parseError: String? = nil
+                
+                if let argString = function["arguments"] as? String {
+                    rawArgsString = argString
+                    let trimmedArgs = argString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedArgs.isEmpty {
+                        if let argData = trimmedArgs.data(using: .utf8),
+                           let argObj = try? JSONSerialization.jsonObject(with: argData) as? [String: Any] {
+                            parsedArgs = argObj.mapValues { AnyCodableValue($0) }
+                        } else {
+                            parseError = "Malformed JSON arguments object."
+                        }
+                    }
+                } else if let argDict = function["arguments"] as? [String: Any] {
+                    parsedArgs = argDict.mapValues { AnyCodableValue($0) }
+                    if JSONSerialization.isValidJSONObject(argDict),
+                       let data = try? JSONSerialization.data(withJSONObject: argDict, options: [.sortedKeys]),
+                       let str = String(data: data, encoding: .utf8) {
+                        rawArgsString = str
+                    }
+                }
+                
+                parsedCalls.append(
+                    AgentToolCall(
+                        id: resolvedId,
+                        name: name,
+                        arguments: parsedArgs,
+                        rawArgumentsJSON: rawArgsString,
+                        argumentParseError: parseError
+                    )
+                )
+            }
+        }
+        
+        return AgentTurnResponse(
+            content: content,
+            toolCalls: parsedCalls,
+            modelUsed: modelUsed,
+            finishReason: finishReason
+        )
     }
 }
 

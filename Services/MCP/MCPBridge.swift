@@ -201,15 +201,17 @@ public final class MCPServerBridge: Sendable {
         let startTime = CFAbsoluteTimeGetCurrent()
         
         // Policy Gate Evaluation
-        let approval = await policyGate.evaluatePolicy(connector: connector, tool: toolDef, arguments: argumentsDict)
-        guard approval.isApproved else {
+        let decision = await policyGate.evaluatePolicyWithDecision(connector: connector, tool: toolDef, arguments: argumentsDict)
+        let effectiveArguments = decision.modifiedArguments ?? argumentsDict
+        
+        guard decision.status.isApproved else {
             let duration = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
             auditLogger.record(
                 connectorId: connector.id,
                 toolName: toolName,
-                arguments: argumentsDict,
+                arguments: effectiveArguments,
                 riskLevel: toolDef.riskLevel,
-                approvalStatus: approval,
+                approvalStatus: decision.status,
                 durationMs: duration,
                 success: false,
                 errorMessage: "Action rejected by user."
@@ -219,15 +221,15 @@ public final class MCPServerBridge: Sendable {
         
         // Execute Tool
         do {
-            let toolResult = try await connector.execute(toolName: toolName, arguments: argumentsDict)
+            let toolResult = try await connector.execute(toolName: toolName, arguments: effectiveArguments)
             let duration = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
             
             auditLogger.record(
                 connectorId: connector.id,
                 toolName: toolName,
-                arguments: argumentsDict,
+                arguments: effectiveArguments,
                 riskLevel: toolDef.riskLevel,
-                approvalStatus: approval,
+                approvalStatus: decision.status,
                 durationMs: duration,
                 success: toolResult.success,
                 errorMessage: toolResult.error
@@ -255,9 +257,9 @@ public final class MCPServerBridge: Sendable {
             auditLogger.record(
                 connectorId: connector.id,
                 toolName: toolName,
-                arguments: argumentsDict,
+                arguments: effectiveArguments,
                 riskLevel: toolDef.riskLevel,
-                approvalStatus: approval,
+                approvalStatus: decision.status,
                 durationMs: duration,
                 success: false,
                 errorMessage: error.localizedDescription
