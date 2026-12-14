@@ -1070,5 +1070,10 @@ struct AgentOrchestratorTests {
             modelUsed: GroqToolTransport.defaultPrimaryModel
         )
         #expect(parsedThink.content == "You have 2 open tasks and Notes is open.")
+
+        // 8h. GroqToolTransport rate-limit retry delay parser
+        let rateLimitMsg = "Rate limit reached for model `qwen/qwen3.8-27b`. Please try again in 2.04s."
+        #expect(GroqToolTransport.parseRetryDelaySeconds(from: rateLimitMsg) == 2.04)
+        #expect(GroqToolTransport.parseRetryDelaySeconds(from: "No delay here") == nil)
     }
 }

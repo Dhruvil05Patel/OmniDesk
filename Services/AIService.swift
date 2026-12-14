@@ -297,14 +297,49 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
                     tools: tools
                 )
             } catch let AgentTransportError.httpError(statusCode, body)
-                where (statusCode == 400 || statusCode == 404) && index < candidateModels.count - 1 {
-                print("ℹ️ Groq model '\(model)' returned HTTP \(statusCode) (\(body)). Retrying next available model.")
+                where (statusCode == 400 || statusCode == 404 || statusCode == 429) && index < candidateModels.count - 1 {
+                print("ℹ️ Groq model '\(model)' returned HTTP \(statusCode). Rotating to next available model.")
                 lastError = AgentTransportError.httpError(statusCode: statusCode, body: body)
                 continue
+            } catch let AgentTransportError.httpError(statusCode, body) where statusCode == 429 {
+                if let delaySeconds = Self.parseRetryDelaySeconds(from: body), delaySeconds > 0, delaySeconds <= 5.0 {
+                    print("⏳ Groq rate-limited across all candidates; waiting \(String(format: "%.2f", delaySeconds))s before final retry.")
+                    try? await Task.sleep(nanoseconds: UInt64((delaySeconds + 0.15) * 1_000_000_000))
+                    return try await performRequest(
+                        url: url,
+                        apiKey: apiKey,
+                        model: model,
+                        messages: messages,
+                        tools: tools
+                    )
+                }
+                throw AgentTransportError.httpError(
+                    statusCode: statusCode,
+                    body: Self.friendlyRateLimitMessage(from: body)
+                )
             }
         }
         
         throw lastError ?? AgentTransportError.invalidResponse("All candidate Groq models failed.")
+    }
+    
+    /// Extracts a short wait duration (in seconds) from Groq rate-limit error text such as "Please try again in 2.04s."
+    public static func parseRetryDelaySeconds(from errorBody: String) -> Double? {
+        guard let range = errorBody.range(of: #"try again in ([0-9]+(?:\.[0-9]+)?)s"#, options: .regularExpression) else {
+            return nil
+        }
+        let match = String(errorBody[range])
+        let numberPart = match
+            .replacingOccurrences(of: "try again in ", with: "")
+            .replacingOccurrences(of: "s", with: "")
+        return Double(numberPart)
+    }
+    
+    private static func friendlyRateLimitMessage(from errorBody: String) -> String {
+        if let delay = parseRetryDelaySeconds(from: errorBody) {
+            return "Groq rate limit reached. Please wait ~\(Int(ceil(delay)))s and try again."
+        }
+        return "Groq rate limit reached. Please wait a few seconds and try again."
     }
     
     private func performRequest(
