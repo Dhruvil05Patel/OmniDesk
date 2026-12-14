@@ -16,6 +16,13 @@ private struct IslandHeightPreferenceKey: PreferenceKey {
     }
 }
 
+private struct ReplyContentHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 /// Custom continuous Bezier Dynamic Island silhouette with top concave bezel ears and deep rounded bottom corners.
 struct DynamicIslandNotchShape: Shape, InsettableShape {
     var topCurveRadius: CGFloat
@@ -89,6 +96,7 @@ public struct DynamicIslandContainerView: View {
     @State private var isEditingArguments: Bool = false
     @State private var editedArgumentsText: String = ""
     @State private var isHovered: Bool = false
+    @State private var measuredReplyHeight: CGFloat = 0
     @FocusState private var isCommandFieldFocused: Bool
     
     public init(controller: DynamicIslandPanelController) {
@@ -138,6 +146,11 @@ public struct DynamicIslandContainerView: View {
         .onChange(of: textInput) { _, newValue in
             let hasDraft = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             controller.setCommandInputActive(isCommandFieldFocused || hasDraft)
+        }
+        .onChange(of: viewModel.latestAssistantReply) { _, newValue in
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                measuredReplyHeight = 0
+            }
         }
         .onAppear {
             setupVoiceBinding()
@@ -305,9 +318,9 @@ public struct DynamicIslandContainerView: View {
                     .inset(by: 0.5)
                     .stroke(DynamicIslandPalette.surfaceStroke, lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(0.55), radius: 14, y: 6)
+            .shadow(color: Color.black.opacity(0.50), radius: 12, y: 5)
         )
-        .padding(.bottom, 8)
+        .padding(.bottom, 14)
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(key: IslandHeightPreferenceKey.self, value: proxy.size.height + 2)
@@ -615,10 +628,17 @@ public struct DynamicIslandContainerView: View {
                 
                 // Status indicator
                 if !statusMessage.isEmpty {
-                    Text(statusMessage)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(DynamicIslandPalette.textSecondary)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        if viewModel.status == .processing {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                        }
+                        Text(statusMessage)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(DynamicIslandPalette.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
             }
             
@@ -636,6 +656,7 @@ public struct DynamicIslandContainerView: View {
                         .font(.system(size: 12))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
                         .focused($isCommandFieldFocused)
+                        .accessibilityLabel("Ask OmniDesk or type a command")
                         .onSubmit {
                             submitTextCommand()
                         }
@@ -650,6 +671,7 @@ public struct DynamicIslandContainerView: View {
                 .buttonStyle(PlainButtonStyle())
                 .disabled(textInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .help("Send command (Return)")
+                .accessibilityLabel("Send command")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -708,6 +730,132 @@ public struct DynamicIslandContainerView: View {
                     .padding(7)
                     .background(DynamicIslandPalette.inputFill)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            
+            // Compact Tool Execution Trace Strip
+            if !viewModel.latestToolTrace.isEmpty {
+                AgentToolTraceStrip(steps: viewModel.latestToolTrace, style: .dynamicIsland)
+            }
+            
+            // Assistant Reply Card
+            if !viewModel.latestAssistantReply.isEmpty || viewModel.hasActiveConversation {
+                assistantReplyCard
+            }
+        }
+    }
+    
+    private var maxReplyScrollHeight: CGFloat {
+        min(135, max(64, controller.maxExpandedContentHeight - 295))
+    }
+    
+    private var assistantReplyCard: some View {
+        let trimmedReply = viewModel.latestAssistantReply.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(Color.omniAccent)
+                    
+                    Text("Assistant")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                }
+                
+                if viewModel.hasActiveConversation {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Color.omniEmerald)
+                            .frame(width: 5, height: 5)
+                        Text("Context active")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .foregroundColor(DynamicIslandPalette.textSecondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(DynamicIslandPalette.controlFill)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                    )
+                }
+                
+                Spacer()
+                
+                Button(action: {
+                    controller.pinExpansion()
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        viewModel.resetConversation()
+                    }
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("New Chat")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundColor(DynamicIslandPalette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(DynamicIslandPalette.controlFill)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .keyboardShortcut("k", modifiers: .command)
+                .help("Clear conversation history")
+                .accessibilityLabel("New Chat")
+                .accessibilityHint("Clears conversation history and current assistant response")
+            }
+            
+            if !trimmedReply.isEmpty {
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(trimmedReply)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .lineSpacing(3)
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(key: ReplyContentHeightPreferenceKey.self, value: geo.size.height)
+                            }
+                        )
+                }
+                .frame(height: min(max(measuredReplyHeight, 30), maxReplyScrollHeight))
+                .background(DynamicIslandPalette.inputFill)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                )
+                .onPreferenceChange(ReplyContentHeightPreferenceKey.self) { newHeight in
+                    if abs(measuredReplyHeight - newHeight) > 0.5 {
+                        measuredReplyHeight = newHeight
+                    }
+                }
+                .accessibilityLabel("Assistant reply")
+            } else {
+                Text("Conversation context active — ask a follow-up or tap New Chat.")
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundColor(DynamicIslandPalette.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(DynamicIslandPalette.inputFill)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                    )
             }
         }
     }
@@ -792,6 +940,121 @@ public struct DynamicIslandContainerView: View {
     private func openPrivacySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
             NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+// MARK: - Shared Tool Trace Strip & Formatting Helpers
+
+extension AgentToolTraceStep {
+    /// Human-readable connector category derived from `toolName` for compact UI chips.
+    var readableConnectorLabel: String {
+        if toolName.hasPrefix("calendar_") {
+            return "Calendar"
+        } else if toolName.hasPrefix("mail_") {
+            return "Mail"
+        } else if toolName.hasPrefix("obsidian_") {
+            return "Obsidian"
+        } else if toolName.hasPrefix("tasks_") {
+            return "Tasks"
+        } else if toolName.hasPrefix("apps_") {
+            return "Apps"
+        }
+        let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
+        return prefix.isEmpty ? "Tool" : prefix.capitalized
+    }
+    
+    /// Formatted execution duration badge string.
+    var formattedDurationText: String {
+        let roundedMs = Int(durationMs.rounded())
+        if durationMs > 0 && roundedMs == 0 {
+            return "<1ms"
+        }
+        if roundedMs >= 1000 {
+            return String(format: "%.1fs", durationMs / 1000.0)
+        }
+        return "\(max(0, roundedMs))ms"
+    }
+}
+
+/// Reusable horizontal capsule strip summarizing tool execution steps across HUD and Dashboard surfaces.
+struct AgentToolTraceStrip: View {
+    enum Style {
+        case dynamicIsland
+        case dashboard
+        
+        var labelColor: Color {
+            switch self {
+            case .dynamicIsland: return DynamicIslandPalette.textPrimary
+            case .dashboard: return Color.omniTextPrimary
+            }
+        }
+        
+        var durationColor: Color {
+            switch self {
+            case .dynamicIsland: return DynamicIslandPalette.textMuted
+            case .dashboard: return Color.omniTextSecondary
+            }
+        }
+        
+        func pillFill(success: Bool) -> Color {
+            if !success {
+                return Color.omniRed.opacity(self == .dynamicIsland ? 0.14 : 0.10)
+            }
+            switch self {
+            case .dynamicIsland: return DynamicIslandPalette.controlFill
+            case .dashboard: return Color.omniPillBackground
+            }
+        }
+        
+        func pillStroke(success: Bool) -> Color {
+            if !success {
+                return Color.omniRed.opacity(0.45)
+            }
+            switch self {
+            case .dynamicIsland: return DynamicIslandPalette.inputStroke
+            case .dashboard: return Color.omniBorder
+            }
+        }
+    }
+    
+    let steps: [AgentToolTraceStep]
+    let style: Style
+    
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(steps) { step in
+                    HStack(spacing: 5) {
+                        Image(systemName: step.success ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(step.success ? Color.omniEmerald : Color.omniRed)
+                        
+                        Text(step.readableConnectorLabel)
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundColor(style.labelColor)
+                            .lineLimit(1)
+                        
+                        Text(step.formattedDurationText)
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            .foregroundColor(style.durationColor)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(style.pillFill(success: step.success))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(style.pillStroke(success: step.success), lineWidth: 1)
+                    )
+                    .help("\(step.toolName) — \(step.summary)")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(step.readableConnectorLabel), \(step.success ? "succeeded" : "failed") in \(step.formattedDurationText)")
+                    .accessibilityHint(step.summary)
+                }
+            }
+            .padding(.vertical, 1)
         }
     }
 }

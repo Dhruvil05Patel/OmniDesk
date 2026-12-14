@@ -100,7 +100,7 @@ final class DynamicIslandPanel: NSPanel {
     }
     
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
             DynamicIslandPanelController.shared.pinExpansion()
             if !NSApp.isActive {
                 NSApp.activate(ignoringOtherApps: true)
@@ -246,9 +246,35 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         }
     }
     
+    /// Minimum expanded height in points so the notch header, voice bar, and input never crowd.
+    public static let minExpandedContentHeight: CGFloat = 168
+
+    /// Maximum expanded height permitted for the active display (up to 55% of screen height, capped at 460pt).
+    public var maxExpandedContentHeight: CGFloat {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        return maxExpandedContentHeight(on: screen)
+    }
+
+    private func maxExpandedContentHeight(on screen: NSScreen?) -> CGFloat {
+        let screenHeight = screen?.frame.height ?? 800
+        let proportionalCap = floor(screenHeight * 0.55)
+        return min(460, max(240, proportionalCap))
+    }
+
+    /// Computes the notch-anchored expanded panel frame for a given screen.
+    public func expandedWindowFrame(on screen: NSScreen) -> NSRect {
+        let hasNotch = screen.hasHardwareNotch
+        let expandedW: CGFloat = hasNotch ? max(480, (screen.notchRect?.width ?? 180) + 280) : 460
+        let clampedHeight = min(
+            max(expandedContentHeight, Self.minExpandedContentHeight),
+            maxExpandedContentHeight(on: screen)
+        )
+        return calculateFrame(width: expandedW, height: clampedHeight, on: screen)
+    }
+
     /// Dynamically adjusts expanded panel height to match SwiftUI content bounds and avoid dead transparent hit areas.
     public func updateExpandedHeight(_ height: CGFloat) {
-        let clamped = min(max(ceil(height), 140), 460)
+        let clamped = min(max(ceil(height), Self.minExpandedContentHeight), maxExpandedContentHeight)
         guard abs(clamped - expandedContentHeight) > 2 else { return }
         expandedContentHeight = clamped
         if isExpanded {
@@ -260,23 +286,23 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         guard let panel = panel else { return }
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let hasNotch = screen.hasHardwareNotch
-        self.hasNotch = hasNotch
+        if self.hasNotch != hasNotch {
+            self.hasNotch = hasNotch
+        }
         
-        if let rect = screen.notchRect {
-            self.activeNotchRect = rect
-        } else {
-            self.activeNotchRect = .zero
+        let nextNotchRect = screen.notchRect ?? .zero
+        if self.activeNotchRect != nextNotchRect {
+            self.activeNotchRect = nextNotchRect
         }
         
         let collapsedSize = targetCollapsedSize(on: screen)
-        let expandedW: CGFloat = hasNotch ? max(480, (screen.notchRect?.width ?? 180) + 280) : 460
-        if abs(expandedContentWidth - expandedW) > 1 {
-            expandedContentWidth = expandedW
+        let expandedRect = expandedWindowFrame(on: screen)
+        if abs(expandedContentWidth - expandedRect.width) > 1 {
+            expandedContentWidth = expandedRect.width
         }
-        let targetWidth: CGFloat = isExpanded ? expandedW : collapsedSize.width
-        let targetHeight: CGFloat = isExpanded ? expandedContentHeight : collapsedSize.height
-        
-        let targetRect = calculateFrame(width: targetWidth, height: targetHeight, on: screen)
+        let targetRect: NSRect = isExpanded
+            ? expandedRect
+            : calculateFrame(width: collapsedSize.width, height: collapsedSize.height, on: screen)
         
         if animated {
             NSAnimationContext.runAnimationGroup { context in

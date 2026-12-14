@@ -71,13 +71,48 @@ public final class SafetyPolicyGate: ObservableObject {
     @Published public private(set) var sessionWhitelist: Set<String> = []
     
     public var autoApproveReversibleActions: Bool = false
+    /// Allows low-impact local OmniDesk task creation and completion tools without modal confirmation.
+    /// Destructive task clearing (`tasks_clear_all`) is never covered and always requires confirmation.
+    public var autoApproveLowImpactTaskTools: Bool = true
     public var defaultTimeoutSeconds: Int = 60
     public var onConfirmationPromptRequested: ((PendingConfirmationRequest) -> Void)?
+    
+    private static let lowImpactTaskToolKeys: Set<String> = [
+        "com.omnidesk.tasks:tasks_create",
+        "com.omnidesk.tasks:tasks_complete"
+    ]
     
     private var countdownTimer: Timer?
     private var requestQueue: [() -> Void] = []
     
     public init() {}
+    
+    /// Evaluates action risk and returns both approval status and any user-edited arguments.
+    public func evaluatePolicyWithDecision(
+        connector: any Connector,
+        tool: ToolDefinition,
+        arguments: [String: Any]
+    ) async -> ApprovalDecisionResult {
+        let key = "\(connector.id):\(tool.name)"
+        
+        switch tool.riskLevel {
+        case .safeReadOnly:
+            return ApprovalDecisionResult(status: .autoApproved)
+            
+        case .reversibleWrite:
+            if autoApproveLowImpactTaskTools && Self.lowImpactTaskToolKeys.contains(key) {
+                return ApprovalDecisionResult(status: .autoApproved)
+            }
+            if autoApproveReversibleActions || sessionWhitelist.contains(key) {
+                return ApprovalDecisionResult(status: .sessionWhitelisted)
+            }
+            return await promptUserConfirmation(connector: connector, tool: tool, arguments: arguments)
+            
+        case .destructiveOrOutbound:
+            // Mandatory confirmation gate (session whitelist strictly forbidden)
+            return await promptUserConfirmation(connector: connector, tool: tool, arguments: arguments)
+        }
+    }
     
     /// Evaluates action risk and prompts the user if required.
     public func evaluatePolicy(
@@ -85,24 +120,7 @@ public final class SafetyPolicyGate: ObservableObject {
         tool: ToolDefinition,
         arguments: [String: Any]
     ) async -> ActionApprovalStatus {
-        let key = "\(connector.id):\(tool.name)"
-        
-        switch tool.riskLevel {
-        case .safeReadOnly:
-            return .autoApproved
-            
-        case .reversibleWrite:
-            if autoApproveReversibleActions || sessionWhitelist.contains(key) {
-                return .sessionWhitelisted
-            }
-            let result = await promptUserConfirmation(connector: connector, tool: tool, arguments: arguments)
-            return result.status
-            
-        case .destructiveOrOutbound:
-            // Mandatory confirmation gate (session whitelist strictly forbidden)
-            let result = await promptUserConfirmation(connector: connector, tool: tool, arguments: arguments)
-            return result.status
-        }
+        await evaluatePolicyWithDecision(connector: connector, tool: tool, arguments: arguments).status
     }
     
     /// Presents a modal confirmation dialog to the user and awaits their decision.
@@ -247,6 +265,12 @@ public final class SafetyPolicyGate: ObservableObject {
             let app = arguments["app_name"] as? String ?? "target application"
             let control = arguments["element_title"] as? String ?? "control"
             return "Perform synthetic click on '\(control)' inside '\(app)'."
+            
+        case "tasks_clear_all":
+            let completedOnly = arguments["completed_only"] as? Bool ?? false
+            return completedOnly
+                ? "Clear all completed tasks from OmniDesk."
+                : "Delete all tasks from OmniDesk."
             
         default:
             return "Execute \(tool.name): \(tool.description)"
