@@ -321,10 +321,10 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         if screen.hasHardwareNotch {
             let notchW = screen.notchRect?.width ?? 176
             let notchH = max(30, screen.notchRect?.height ?? menuBarH)
-            // Tight notch-hugging profile: 6pt top concave flare + 16pt side ear per side (+44pt total) and +2pt bottom rim clearance
-            return NSSize(width: max(204, ceil(notchW + 44)), height: ceil(notchH + 2))
+            // Ultra-slim notch-hugging profile: 4pt top concave flare + 9pt side ear per side (+26pt total) and +1pt bottom rim clearance
+            return NSSize(width: max(186, ceil(notchW + 26)), height: ceil(notchH + 1))
         } else {
-            return NSSize(width: 148, height: ceil(menuBarH + 2))
+            return NSSize(width: 136, height: ceil(menuBarH + 1))
         }
     }
     

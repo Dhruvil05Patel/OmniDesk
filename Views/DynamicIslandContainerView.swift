@@ -170,27 +170,27 @@ public struct DynamicIslandContainerView: View {
     // MARK: - Collapsed Notch Pill View
     
     private var collapsedPillView: some View {
-        let notchShape = DynamicIslandNotchShape(topCurveRadius: 6, bottomCornerRadius: 13)
+        let notchShape = DynamicIslandNotchShape(topCurveRadius: 4, bottomCornerRadius: 11)
         return HStack(spacing: 0) {
             if controller.hasNotch {
                 // Left ear indicator beside hardware camera notch
                 collapsedStatusGlyph
-                    .frame(width: 14, alignment: .center)
+                    .frame(width: 9, alignment: .center)
                 
                 Spacer(minLength: max(120, controller.activeNotchRect.width))
                 
                 // Right ear subtle indicator
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.system(size: 6.5, weight: .bold))
                     .foregroundColor(DynamicIslandPalette.textSecondary)
-                    .frame(width: 14, alignment: .center)
+                    .frame(width: 9, alignment: .center)
             } else {
                 // Compact top-bezel virtual Dynamic Island notch
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     collapsedStatusGlyph
                     
                     Text(collapsedCompactText)
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
                         .lineLimit(1)
                 }
@@ -198,11 +198,11 @@ public struct DynamicIslandContainerView: View {
                 Spacer(minLength: 4)
                 
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.system(size: 7.5, weight: .bold))
                     .foregroundColor(DynamicIslandPalette.textSecondary)
             }
         }
-        .padding(.horizontal, controller.hasNotch ? 8 : 10)
+        .padding(.horizontal, controller.hasNotch ? 4 : 9)
         .padding(.bottom, 1)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
@@ -213,9 +213,9 @@ public struct DynamicIslandContainerView: View {
                         .inset(by: 0.5)
                         .stroke(Color.white.opacity(isHovered ? 0.28 : 0.14), lineWidth: 1)
                 )
-                .shadow(color: Color.black.opacity(0.45), radius: 2, y: 1)
+                .shadow(color: Color.black.opacity(0.42), radius: 2, y: 1)
         )
-        .padding(.bottom, 2)
+        .padding(.bottom, 1)
         .contentShape(notchShape)
         .onTapGesture {
             controller.setExpanded(true, reason: .pinned)
@@ -251,38 +251,38 @@ public struct DynamicIslandContainerView: View {
         if activationEngine.isMuted {
             Image(systemName: "mic.slash.fill")
                 .foregroundColor(Color.omniRed)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 8.5, weight: .bold))
         } else if case .error = activationEngine.state {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundColor(Color.omniAmber)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 8.5, weight: .bold))
         } else if activationEngine.state == .awake {
             Image(systemName: "sparkles")
                 .foregroundColor(Color.omniAccent)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 8.5, weight: .bold))
         } else if isVoiceRecording {
-            HStack(spacing: 2) {
-                ForEach(0..<4) { index in
+            HStack(spacing: 1.5) {
+                ForEach(0..<3) { index in
                     RoundedRectangle(cornerRadius: 1)
                         .fill(Color.omniAccent)
-                        .frame(width: 2.5, height: max(4, CGFloat(liveAudioLevel * 20) + CGFloat(index * 2)))
+                        .frame(width: 2, height: max(4, CGFloat(liveAudioLevel * 16) + CGFloat(index * 2)))
                 }
             }
-            .frame(height: 14)
+            .frame(height: 12)
         } else if policyGate.activeRequest != nil {
             Image(systemName: "exclamationmark.shield.fill")
                 .symbolRenderingMode(.multicolor)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 8.5, weight: .bold))
         } else if activationEngine.isWakeWordEnabled {
             Circle()
                 .fill(Color.omniAccent)
-                .frame(width: 7, height: 7)
-                .shadow(color: Color.omniAccent.opacity(0.8), radius: 4)
+                .frame(width: 5.5, height: 5.5)
+                .shadow(color: Color.omniAccent.opacity(0.8), radius: 3)
         } else {
             Circle()
                 .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
-                .frame(width: 7, height: 7)
-                .shadow(color: (viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber).opacity(0.6), radius: 3)
+                .frame(width: 5.5, height: 5.5)
+                .shadow(color: (viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber).opacity(0.6), radius: 2.5)
         }
     }
     
