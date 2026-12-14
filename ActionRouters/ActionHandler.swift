@@ -58,6 +58,9 @@ public final class ActionHandler: @unchecked Sendable {
         
         let screen = ScreenContextConnector()
         register(connector: screen)
+        
+        let textInjection = TextInjectionConnector()
+        register(connector: textInjection)
     }
     
     public func register(connector: any Connector) {

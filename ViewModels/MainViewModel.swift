@@ -8,6 +8,7 @@
 import Foundation
 import Combine
 import SwiftUI
+import AppKit
 import ApplicationServices
 import CoreGraphics
 
@@ -17,6 +18,12 @@ enum AssistantStatus: Equatable {
     case processing
     case actionSuccess(String)
     case error(String)
+}
+
+/// Indicates whether captured speech is dispatched as a conversational command or pasted into the active cursor.
+public nonisolated enum VoiceInputCaptureMode: Equatable, Sendable {
+    case assistantCommand
+    case cursorDictation(targetPID: Int32?, targetAppName: String?)
 }
 
 @MainActor
@@ -47,37 +54,88 @@ public final class MainViewModel: ObservableObject {
     @Published public private(set) var activeExternalAppName: String = ""
     @Published public private(set) var isAccessibilityTrusted: Bool = false
     @Published public private(set) var isScreenRecordingAuthorized: Bool = false
+    @Published public private(set) var hasTextInjectionPermission: Bool = false
+    @Published public private(set) var captureMode: VoiceInputCaptureMode = .assistantCommand
+    @Published public var autoApproveCursorDictation: Bool {
+        didSet {
+            if activePolicyGate.autoApproveCursorDictation != autoApproveCursorDictation {
+                activePolicyGate.autoApproveCursorDictation = autoApproveCursorDictation
+            }
+        }
+    }
     
     private var _orchestrator: AgentOrchestrator?
     private let injectedScreenContextConnector: ScreenContextConnector?
+    private let injectedTextInjector: (any TextInjectionProviding)?
+    private let injectedDictationTransformService: DictationTransformService?
+    private let injectedActionHandler: ActionHandler?
+    private let activePolicyGate: SafetyPolicyGate
+    private weak var observedAppTracker: ActiveAppTracker?
     private var cancellables = Set<AnyCancellable>()
     private var orchestrator: AgentOrchestrator {
         if let existing = _orchestrator {
             return existing
         }
-        let created = AgentOrchestrator()
+        let created = AgentOrchestrator(actionHandler: resolvedActionHandler)
         _orchestrator = created
         return created
     }
     
+    private var resolvedActionHandler: ActionHandler {
+        if let injectedActionHandler {
+            return injectedActionHandler
+        }
+        if let localInjectedHandler {
+            return localInjectedHandler
+        }
+        return .shared
+    }
+    private let localInjectedHandler: ActionHandler?
+    
+    private var resolvedDictationTransformService: DictationTransformService {
+        injectedDictationTransformService ?? DictationTransformService()
+    }
+    
     public convenience init() {
-        self.init(isShared: false, orchestrator: nil, screenContextConnector: nil, appTracker: nil)
+        self.init(
+            isShared: false,
+            orchestrator: nil,
+            screenContextConnector: nil,
+            appTracker: nil,
+            textInjector: nil,
+            dictationTransformService: nil,
+            actionHandler: nil
+        )
     }
     
     public convenience init(orchestrator: AgentOrchestrator) {
-        self.init(isShared: false, orchestrator: orchestrator, screenContextConnector: nil, appTracker: nil)
+        self.init(
+            isShared: false,
+            orchestrator: orchestrator,
+            screenContextConnector: nil,
+            appTracker: nil,
+            textInjector: nil,
+            dictationTransformService: nil,
+            actionHandler: nil
+        )
     }
     
     public convenience init(
         orchestrator: AgentOrchestrator?,
         screenContextConnector: ScreenContextConnector?,
-        appTracker: ActiveAppTracker? = nil
+        appTracker: ActiveAppTracker? = nil,
+        textInjector: (any TextInjectionProviding)? = nil,
+        dictationTransformService: DictationTransformService? = nil,
+        actionHandler: ActionHandler? = nil
     ) {
         self.init(
             isShared: false,
             orchestrator: orchestrator,
             screenContextConnector: screenContextConnector,
-            appTracker: appTracker
+            appTracker: appTracker,
+            textInjector: textInjector,
+            dictationTransformService: dictationTransformService,
+            actionHandler: actionHandler
         )
     }
     
@@ -85,17 +143,59 @@ public final class MainViewModel: ObservableObject {
         isShared: Bool,
         orchestrator: AgentOrchestrator? = nil,
         screenContextConnector: ScreenContextConnector? = nil,
-        appTracker: ActiveAppTracker? = nil
+        appTracker: ActiveAppTracker? = nil,
+        textInjector: (any TextInjectionProviding)? = nil,
+        dictationTransformService: DictationTransformService? = nil,
+        actionHandler: ActionHandler? = nil
     ) {
         self.isSharedInstance = isShared
         self._orchestrator = orchestrator
         self.injectedScreenContextConnector = screenContextConnector
+        self.injectedTextInjector = textInjector
+        self.injectedDictationTransformService = dictationTransformService
+        self.injectedActionHandler = actionHandler
+        
+        let resolvedGate: SafetyPolicyGate
+        if let actionHandler {
+            resolvedGate = actionHandler.policyGate
+            self.localInjectedHandler = nil
+        } else if let textInjector {
+            let isolatedGate = SafetyPolicyGate()
+            let isolatedHandler = ActionHandler(policyGate: isolatedGate, auditLogger: AuditLogger())
+            isolatedHandler.register(
+                connector: TextInjectionConnector(
+                    injector: textInjector,
+                    appTracker: appTracker
+                )
+            )
+            if let screenContextConnector {
+                isolatedHandler.register(connector: screenContextConnector)
+            }
+            resolvedGate = isolatedGate
+            self.localInjectedHandler = isolatedHandler
+        } else {
+            resolvedGate = SafetyPolicyGate.shared
+            self.localInjectedHandler = nil
+        }
+        
+        self.activePolicyGate = resolvedGate
+        self.autoApproveCursorDictation = resolvedGate.autoApproveCursorDictation
+        
         if UserDefaults.standard.object(forKey: Self.includeScreenContextDefaultsKey) == nil {
             self.includeScreenContextByDefault = true
         } else {
             self.includeScreenContextByDefault = UserDefaults.standard.bool(forKey: Self.includeScreenContextDefaultsKey)
         }
         self.tasks = Self.loadStoredTasks()
+        
+        resolvedGate.$autoApproveCursorDictation
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newValue in
+                guard let self, self.autoApproveCursorDictation != newValue else { return }
+                self.autoApproveCursorDictation = newValue
+            }
+            .store(in: &cancellables)
+        
         setupVoiceActivationEngine()
         setupSafetyGateVoiceBridge()
         setupActiveAppObservation(isShared: isShared, orchestrator: orchestrator, appTracker: appTracker)
@@ -116,6 +216,7 @@ public final class MainViewModel: ObservableObject {
             trackerToObserve = nil
         }
         
+        self.observedAppTracker = trackerToObserve
         guard let trackerToObserve else { return }
         activeExternalAppName = trackerToObserve.lastExternalApp?.appName ?? ""
         trackerToObserve.$lastExternalApp
@@ -126,7 +227,7 @@ public final class MainViewModel: ObservableObject {
             .store(in: &cancellables)
     }
     
-    /// Refreshes Accessibility and Screen Recording TCC permission status without prompting the user.
+    /// Refreshes Accessibility, Screen Recording, and Cursor Injection TCC permission status without prompting the user.
     public func refreshContextPermissions() {
         if let connector = injectedScreenContextConnector {
             isAccessibilityTrusted = connector.isAccessibilityTrusted()
@@ -134,6 +235,12 @@ public final class MainViewModel: ObservableObject {
         } else {
             isAccessibilityTrusted = AXIsProcessTrusted()
             isScreenRecordingAuthorized = CGPreflightScreenCaptureAccess()
+        }
+        
+        if let injector = injectedTextInjector {
+            hasTextInjectionPermission = injector.hasInjectionPermission()
+        } else {
+            hasTextInjectionPermission = AXIsProcessTrusted() && CGPreflightPostEventAccess()
         }
     }
     
@@ -164,7 +271,37 @@ public final class MainViewModel: ObservableObject {
         return granted
     }
     
+    /// Requests Accessibility + PostEvent permissions for cursor text injection and refreshes cached status.
+    @discardableResult
+    public func requestTextInjectionPermission() -> Bool {
+        let granted: Bool
+        if let injector = injectedTextInjector {
+            granted = injector.requestInjectionPermission()
+        } else {
+            granted = SystemTextInjector().requestInjectionPermission()
+        }
+        refreshContextPermissions()
+        return granted
+    }
+    
     private func setupVoiceActivationEngine() {
+        if isSharedInstance {
+            VoiceActivationEngine.shared.$state
+                .receive(on: RunLoop.main)
+                .sink { [weak self] engineState in
+                    guard let self else { return }
+                    switch engineState {
+                    case .listening, .muted, .error:
+                        if self.status != .processing && self.captureMode != .assistantCommand {
+                            self.captureMode = .assistantCommand
+                        }
+                    default:
+                        break
+                    }
+                }
+                .store(in: &cancellables)
+        }
+        
         guard VoiceActivationEngine.shared.onCommandCaptured == nil || isSharedInstance else {
             return
         }
@@ -208,25 +345,179 @@ public final class MainViewModel: ObservableObject {
     
     @discardableResult
     public func handleActiveVoiceApprovalInput(_ text: String) -> Bool {
-        guard SafetyPolicyGate.shared.activeRequest != nil else { return false }
+        let gate = activePolicyGate.activeRequest != nil ? activePolicyGate : SafetyPolicyGate.shared
+        guard gate.activeRequest != nil else { return false }
         let lowercased = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let affirmativeWords = ["yes", "confirm", "approve", "send it", "do it", "proceed", "send", "okay", "ok", "yes please", "close", "close it", "quit", "quit it", "terminate", "terminate it"]
         let negativeWords = ["no", "cancel", "abort", "reject", "don't send", "stop", "nope", "don't", "don't quit", "don't close"]
         
         if affirmativeWords.contains(where: { lowercased.contains($0) }) {
             VoiceService.shared.stopRecording()
-            SafetyPolicyGate.shared.resolveActiveRequest(approved: true)
+            gate.resolveActiveRequest(approved: true)
             showTemporaryStatus(.actionSuccess("Action approved by voice."))
             return true
         } else if negativeWords.contains(where: { lowercased.contains($0) }) {
             VoiceService.shared.stopRecording()
-            SafetyPolicyGate.shared.resolveActiveRequest(approved: false)
+            gate.resolveActiveRequest(approved: false)
             showTemporaryStatus(.error("Action cancelled by voice."))
             WakeAcknowledgementPlayer.shared.speakText("Action cancelled")
             VoiceActivationEngine.shared.transition(to: .listening)
             return true
         }
         return false
+    }
+    
+    /// Starts hands-free cursor dictation into the active external application (triggered via `⌥⇧D` or HUD pill).
+    public func startCursorDictation() {
+        guard activePolicyGate.activeRequest == nil, SafetyPolicyGate.shared.activeRequest == nil else {
+            return
+        }
+        
+        if isSharedInstance && VoiceActivationEngine.shared.state == .recording {
+            VoiceActivationEngine.shared.concludeCommandRecording()
+            return
+        }
+        
+        let snapshot = resolveCurrentExternalAppSnapshot()
+        captureMode = .cursorDictation(targetPID: snapshot?.pid, targetAppName: snapshot?.appName)
+        
+        guard isSharedInstance else {
+            status = .listening
+            return
+        }
+        
+        if VoiceActivationEngine.shared.isMuted {
+            VoiceActivationEngine.shared.isMuted = false
+        }
+        guard VoiceActivationEngine.shared.state != .awake && VoiceActivationEngine.shared.state != .processing else {
+            return
+        }
+        
+        DynamicIslandPanelController.shared.setExpanded(true)
+        VoiceActivationEngine.shared.beginCommandRecording()
+    }
+    
+    /// Reads highlighted text from the active application, rewrites it with AI, and dispatches `text_replace_selection` through `SafetyPolicyGate`.
+    public func triggerSelectionRewrite(
+        instruction: String = "Improve clarity, fix grammar, and keep the original meaning."
+    ) {
+        guard activePolicyGate.activeRequest == nil, SafetyPolicyGate.shared.activeRequest == nil else {
+            return
+        }
+        
+        let contextConnector = resolveScreenContextConnector()
+        let axTrusted = contextConnector?.isAccessibilityTrusted() ?? AXIsProcessTrusted()
+        guard axTrusted else {
+            refreshContextPermissions()
+            let msg = "Accessibility permission is required to read and rewrite selected text."
+            latestAssistantReply = msg
+            showTemporaryStatus(.error(msg))
+            return
+        }
+        
+        let snapshot = resolveCurrentExternalAppSnapshot()
+        if isSharedInstance {
+            DynamicIslandPanelController.shared.setExpanded(true)
+        }
+        status = .processing
+        
+        let transformService = resolvedDictationTransformService
+        let handler = resolvedActionHandler
+        
+        Task {
+            var selectedText: String?
+            var resolvedAppName: String? = snapshot?.appName
+            var resolvedPID: pid_t? = snapshot?.pid
+            
+            if let contextConnector,
+               let context = await contextConnector.collectLightweightContextSummary(maxSelectionChars: 4000) {
+                selectedText = context.selectedText
+                if !context.appName.isEmpty {
+                    resolvedAppName = context.appName
+                }
+                resolvedPID = context.pid
+            }
+            
+            guard let rawSelected = selectedText?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawSelected.isEmpty else {
+                let msg = "No highlighted text found to rewrite. Highlight text in any app and press ⌥⇧R."
+                self.latestAssistantReply = msg
+                self.showTemporaryStatus(.error(msg))
+                return
+            }
+            
+            let startTime = CFAbsoluteTimeGetCurrent()
+            do {
+                let rewritten = try await transformService.rewriteSelectedText(rawSelected, instruction: instruction)
+                
+                var args: [String: Any] = [
+                    "new_text": rewritten,
+                    "original_preview": String(rawSelected.prefix(120))
+                ]
+                if let resolvedAppName, !resolvedAppName.isEmpty {
+                    args["app_name"] = resolvedAppName
+                }
+                if let resolvedPID, resolvedPID > 0 {
+                    args["target_pid"] = Int(resolvedPID)
+                }
+                
+                let outcome = try await handler.dispatchToolWithOutcome(
+                    named: "text_replace_selection",
+                    arguments: args
+                )
+                let durationMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
+                let targetApp = Self.extractTargetAppName(from: outcome.result) ?? resolvedAppName ?? "Active App"
+                let charCount = Self.extractInsertedCharCount(from: outcome.result) ?? rewritten.count
+                let summary = "Replaced selection in \(targetApp) (\(charCount) chars)"
+                
+                self.latestToolTrace = [
+                    AgentToolTraceStep(
+                        toolName: "text_replace_selection",
+                        connectorId: outcome.connectorId,
+                        riskLevel: outcome.riskLevel,
+                        success: outcome.result.success,
+                        summary: summary,
+                        durationMs: durationMs
+                    )
+                ]
+                self.latestAssistantReply = summary
+                if outcome.result.success {
+                    self.showTemporaryStatus(.actionSuccess(summary))
+                } else {
+                    self.showTemporaryStatus(.error(outcome.result.error ?? "Selection rewrite failed."))
+                }
+            } catch ConnectorError.destructiveActionRejectedByUser {
+                let durationMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
+                let msg = "Selection rewrite cancelled by user."
+                self.latestToolTrace = [
+                    AgentToolTraceStep(
+                        toolName: "text_replace_selection",
+                        connectorId: TextInjectionConnector.connectorId,
+                        riskLevel: .reversibleWrite,
+                        success: false,
+                        summary: msg,
+                        durationMs: durationMs
+                    )
+                ]
+                self.latestAssistantReply = msg
+                self.showTemporaryStatus(.error(msg))
+            } catch {
+                let durationMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
+                let msg = error.localizedDescription
+                self.latestToolTrace = [
+                    AgentToolTraceStep(
+                        toolName: "text_replace_selection",
+                        connectorId: TextInjectionConnector.connectorId,
+                        riskLevel: .reversibleWrite,
+                        success: false,
+                        summary: msg,
+                        durationMs: durationMs
+                    )
+                ]
+                self.latestAssistantReply = msg
+                self.showTemporaryStatus(.error(msg))
+            }
+        }
     }
     
     /// Clears multi-turn agent conversation context and resets displayed reply/trace state.
@@ -246,6 +537,92 @@ public final class MainViewModel: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         lastRecognizedText = trimmed
         
+        let lowercased = trimmed.lowercased()
+        
+        // 1. Hands-Free Voice Confirmation Gate Resolver
+        if handleActiveVoiceApprovalInput(lowercased) {
+            return
+        }
+        
+        // 2. Cursor-Anywhere Dictation Pipeline (cleans transcript and pastes without reading aloud)
+        if case let .cursorDictation(targetPID, targetAppName) = captureMode {
+            captureMode = .assistantCommand
+            guard !trimmed.isEmpty else {
+                status = .idle
+                if !VoiceActivationEngine.shared.isMuted {
+                    VoiceActivationEngine.shared.transition(to: .listening)
+                }
+                return
+            }
+            
+            status = .processing
+            let transformService = resolvedDictationTransformService
+            let handler = resolvedActionHandler
+            let fallbackAppName = targetAppName ?? (activeExternalAppName.isEmpty ? nil : activeExternalAppName)
+            
+            Task {
+                let cleaned = await transformService.cleanDictation(trimmed)
+                let textToInsert = cleaned.isEmpty ? trimmed : cleaned
+                
+                var args: [String: Any] = ["text": textToInsert]
+                if let fallbackAppName, !fallbackAppName.isEmpty {
+                    args["app_name"] = fallbackAppName
+                }
+                if let targetPID, targetPID > 0 {
+                    args["target_pid"] = Int(targetPID)
+                }
+                
+                let startTime = CFAbsoluteTimeGetCurrent()
+                do {
+                    let outcome = try await handler.dispatchToolWithOutcome(
+                        named: "text_insert_at_cursor",
+                        arguments: args
+                    )
+                    let durationMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
+                    let insertedApp = Self.extractTargetAppName(from: outcome.result) ?? fallbackAppName ?? "Active App"
+                    let charCount = Self.extractInsertedCharCount(from: outcome.result) ?? textToInsert.count
+                    let summary = "Inserted into \(insertedApp) (\(charCount) chars)"
+                    
+                    self.latestToolTrace = [
+                        AgentToolTraceStep(
+                            toolName: "text_insert_at_cursor",
+                            connectorId: outcome.connectorId,
+                            riskLevel: outcome.riskLevel,
+                            success: outcome.result.success,
+                            summary: summary,
+                            durationMs: durationMs
+                        )
+                    ]
+                    self.latestAssistantReply = summary
+                    if outcome.result.success {
+                        self.showTemporaryStatus(.actionSuccess(summary))
+                    } else {
+                        self.showTemporaryStatus(.error(outcome.result.error ?? "Dictation insertion failed."))
+                    }
+                } catch {
+                    let durationMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
+                    let errMessage = error.localizedDescription
+                    self.latestToolTrace = [
+                        AgentToolTraceStep(
+                            toolName: "text_insert_at_cursor",
+                            connectorId: TextInjectionConnector.connectorId,
+                            riskLevel: .reversibleWrite,
+                            success: false,
+                            summary: errMessage,
+                            durationMs: durationMs
+                        )
+                    ]
+                    self.latestAssistantReply = errMessage
+                    self.showTemporaryStatus(.error(errMessage))
+                }
+                
+                if !VoiceActivationEngine.shared.isMuted {
+                    VoiceActivationEngine.shared.transition(to: .listening)
+                }
+            }
+            return
+        }
+        
         guard trimmed.count >= 3 else {
             status = .idle
             if VoiceActivationEngine.shared.state == .processing {
@@ -254,14 +631,7 @@ public final class MainViewModel: ObservableObject {
             return
         }
         
-        let lowercased = trimmed.lowercased()
-        
-        // 1. Hands-Free Voice Confirmation Gate Resolver
-        if handleActiveVoiceApprovalInput(lowercased) {
-            return
-        }
-        
-        // 2. Local Fast-Path (Zero cost, instant execution)
+        // 3. Local Fast-Path (Zero cost, instant execution)
         if lowercased == "clear all tasks" || lowercased == "delete all tasks" || lowercased == "clear tasks" {
             tasks.removeAll()
             latestAssistantReply = "All tasks cleared."
@@ -339,6 +709,52 @@ public final class MainViewModel: ObservableObject {
                 VoiceActivationEngine.shared.transition(to: .listening)
             }
         }
+    }
+    
+    private func resolveCurrentExternalAppSnapshot() -> ActiveAppSnapshot? {
+        if let tracked = observedAppTracker?.lastExternalApp {
+            return tracked
+        }
+        if isSharedInstance {
+            if let sharedTracked = ActiveAppTracker.shared.lastExternalApp {
+                return sharedTracked
+            }
+            if let frontmost = NSWorkspace.shared.frontmostApplication,
+               frontmost.bundleIdentifier != Bundle.main.bundleIdentifier,
+               frontmost.activationPolicy != .prohibited {
+                return ActiveAppSnapshot(
+                    appName: frontmost.localizedName ?? "Active App",
+                    bundleIdentifier: frontmost.bundleIdentifier,
+                    pid: frontmost.processIdentifier
+                )
+            }
+        }
+        return nil
+    }
+    
+    private func resolveScreenContextConnector() -> ScreenContextConnector? {
+        if let injectedScreenContextConnector {
+            return injectedScreenContextConnector
+        }
+        if isSharedInstance {
+            return (ActionHandler.shared.connector(for: ScreenContextConnector.connectorId) as? ScreenContextConnector)
+                ?? ScreenContextConnector()
+        }
+        return ScreenContextConnector(appTracker: observedAppTracker)
+    }
+    
+    private static func extractTargetAppName(from result: ToolResult) -> String? {
+        if case .string(let name)? = result.data?["target_app_name"], !name.isEmpty {
+            return name
+        }
+        return nil
+    }
+    
+    private static func extractInsertedCharCount(from result: ToolResult) -> Int? {
+        if case .int(let count)? = result.data?["inserted_char_count"] {
+            return count
+        }
+        return nil
     }
     
     private static func gatherTurnScreenContext(

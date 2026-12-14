@@ -26,6 +26,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         GlobalHotKeyManager.shared.registerMuteHotKey {
             VoiceActivationEngine.shared.toggleMute()
         }
+        
+        GlobalHotKeyManager.shared.registerDictationHotKey {
+            MainViewModel.shared.startCursorDictation()
+        }
+        
+        GlobalHotKeyManager.shared.registerRewriteHotKey {
+            MainViewModel.shared.triggerSelectionRewrite()
+        }
     }
     
     func applicationWillTerminate(_ notification: Notification) {

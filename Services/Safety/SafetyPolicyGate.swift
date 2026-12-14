@@ -65,7 +65,8 @@ public struct ApprovalDecisionResult: Sendable {
 @MainActor
 public final class SafetyPolicyGate: ObservableObject {
     
-    public static let shared = SafetyPolicyGate()
+    public static let shared = SafetyPolicyGate(isShared: true)
+    public static let autoApproveCursorDictationKey = "omni_auto_approve_dictation"
     
     @Published public var activeRequest: PendingConfirmationRequest? = nil
     @Published public private(set) var sessionWhitelist: Set<String> = []
@@ -74,6 +75,15 @@ public final class SafetyPolicyGate: ObservableObject {
     /// Allows low-impact local OmniDesk task creation and completion tools without modal confirmation.
     /// Destructive task clearing (`tasks_clear_all`) is never covered and always requires confirmation.
     public var autoApproveLowImpactTaskTools: Bool = true
+    /// Allows fast cursor dictation insertion (`text_insert_at_cursor`) without modal confirmation.
+    /// Inline selection replacement (`text_replace_selection`) is never covered and always requires confirmation unless session-whitelisted.
+    @Published public var autoApproveCursorDictation: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(autoApproveCursorDictation, forKey: Self.autoApproveCursorDictationKey)
+            }
+        }
+    }
     public var defaultTimeoutSeconds: Int = 60
     public var onConfirmationPromptRequested: ((PendingConfirmationRequest) -> Void)?
     
@@ -81,11 +91,26 @@ public final class SafetyPolicyGate: ObservableObject {
         "com.omnidesk.tasks:tasks_create",
         "com.omnidesk.tasks:tasks_complete"
     ]
+    private static let cursorDictationToolKey = "com.omnidesk.text:text_insert_at_cursor"
     
+    private let isSharedInstance: Bool
     private var countdownTimer: Timer?
     private var requestQueue: [() -> Void] = []
     
-    public init() {}
+    public convenience init(autoApproveCursorDictation: Bool? = nil) {
+        self.init(isShared: false, autoApproveCursorDictation: autoApproveCursorDictation)
+    }
+    
+    private init(isShared: Bool, autoApproveCursorDictation: Bool? = nil) {
+        self.isSharedInstance = isShared
+        if let autoApproveCursorDictation {
+            self.autoApproveCursorDictation = autoApproveCursorDictation
+        } else if let persisted = UserDefaults.standard.object(forKey: Self.autoApproveCursorDictationKey) as? Bool {
+            self.autoApproveCursorDictation = persisted
+        } else {
+            self.autoApproveCursorDictation = true
+        }
+    }
     
     /// Evaluates action risk and returns both approval status and any user-edited arguments.
     public func evaluatePolicyWithDecision(
@@ -101,6 +126,9 @@ public final class SafetyPolicyGate: ObservableObject {
             
         case .reversibleWrite:
             if autoApproveLowImpactTaskTools && Self.lowImpactTaskToolKeys.contains(key) {
+                return ApprovalDecisionResult(status: .autoApproved)
+            }
+            if autoApproveCursorDictation && key == Self.cursorDictationToolKey {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveReversibleActions || sessionWhitelist.contains(key) {
@@ -271,6 +299,20 @@ public final class SafetyPolicyGate: ObservableObject {
             return completedOnly
                 ? "Clear all completed tasks from OmniDesk."
                 : "Delete all tasks from OmniDesk."
+            
+        case "text_insert_at_cursor":
+            let rawApp = (arguments["app_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let app = (rawApp?.isEmpty == false ? rawApp : nil) ?? "active app"
+            let rawText = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview = rawText.count > 120 ? String(rawText.prefix(120)) + "..." : rawText
+            return "Insert text into '\(app)': \"\(preview)\""
+            
+        case "text_replace_selection":
+            let rawApp = (arguments["app_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let app = (rawApp?.isEmpty == false ? rawApp : nil) ?? "active app"
+            let rawText = (arguments["new_text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview = rawText.count > 120 ? String(rawText.prefix(120)) + "..." : rawText
+            return "Replace selected text in '\(app)' with: \"\(preview)\""
             
         default:
             return "Execute \(tool.name): \(tool.description)"
