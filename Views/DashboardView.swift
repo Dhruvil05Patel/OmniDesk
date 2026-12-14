@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 struct DashboardView: View {
     
@@ -332,6 +333,7 @@ struct SettingsView: View {
     @ObservedObject private var themeManager = ThemeManager.shared
     @ObservedObject private var activationEngine = VoiceActivationEngine.shared
     @ObservedObject private var ackPlayer = WakeAcknowledgementPlayer.shared
+    @ObservedObject private var viewModel = MainViewModel.shared
     @State private var whisperConfig = WhisperKitEngine.shared.currentConfig()
     @Environment(\.dismiss) private var dismiss
     
@@ -708,6 +710,9 @@ struct SettingsView: View {
                 }
                 .minimalCard(padding: 14, cornerRadius: 10)
                 
+                // Screen & Selection Context Section
+                screenContextSection
+                
                 // Appearance Section
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
@@ -866,12 +871,194 @@ struct SettingsView: View {
         }
         .frame(minWidth: 440, idealWidth: 456, maxWidth: 520, minHeight: 480, idealHeight: 540, maxHeight: 640)
         .background(Color.omniBackground.ignoresSafeArea())
+        .onAppear {
+            viewModel.refreshContextPermissions()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            viewModel.refreshContextPermissions()
+        }
+    }
+    
+    private var screenContextSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "macwindow")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                
+                Text("SCREEN & SELECTION CONTEXT")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            Toggle(isOn: $viewModel.includeScreenContextByDefault) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Include active app & selected text")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Attaches frontmost app, window title, and highlighted text to commands")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Include active app and selected text")
+            .accessibilityHint("Automatically sends active application, window title, and selected text context with commands")
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            ContextPermissionRow(
+                title: "Accessibility (AXUIElement)",
+                subtitle: "Reads focused window title and selected text",
+                isAuthorized: viewModel.isAccessibilityTrusted,
+                onRequestPermission: {
+                    viewModel.requestAccessibilityPermission()
+                },
+                onOpenSettings: {
+                    openSystemPrivacySettings(anchor: "Privacy_Accessibility")
+                }
+            )
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            ContextPermissionRow(
+                title: "Screen Recording (On-Demand OCR)",
+                subtitle: "Captures a single window frame only when OCR is triggered",
+                isAuthorized: viewModel.isScreenRecordingAuthorized,
+                onRequestPermission: {
+                    viewModel.requestScreenRecordingPermission()
+                },
+                onOpenSettings: {
+                    openSystemPrivacySettings(anchor: "Privacy_ScreenCapture")
+                }
+            )
+            
+            HStack(alignment: .top, spacing: 5) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniAccent)
+                    .padding(.top, 1.5)
+                Text("Context is captured strictly on demand when you trigger a command — OmniDesk never records your screen in the background.")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniTextMuted)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 2)
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+    
+    private func openSystemPrivacySettings(anchor: String) {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
     
     private func closeSettings() {
         dismiss()
         if SettingsWindowController.shared.window?.isVisible == true {
             SettingsWindowController.shared.window?.close()
+        }
+    }
+}
+
+/// Reusable permission row displaying macOS TCC status and direct grant / System Settings actions.
+private struct ContextPermissionRow: View {
+    let title: String
+    let subtitle: String
+    let isAuthorized: Bool
+    let onRequestPermission: () -> Void
+    let onOpenSettings: () -> Void
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(Color.omniTextPrimary)
+                    .lineLimit(1)
+                
+                Spacer(minLength: 6)
+                
+                HStack(spacing: 4) {
+                    Image(systemName: isAuthorized ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(isAuthorized ? "Authorized" : "Not Granted")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                }
+                .foregroundColor(isAuthorized ? Color.omniEmerald : Color.omniAmber)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background((isAuthorized ? Color.omniEmerald : Color.omniAmber).opacity(0.12))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke((isAuthorized ? Color.omniEmerald : Color.omniAmber).opacity(0.35), lineWidth: 1)
+                )
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(title) status: \(isAuthorized ? "Authorized" : "Not Granted")")
+            }
+            
+            HStack(alignment: .center, spacing: 8) {
+                Text(subtitle)
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniTextMuted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                
+                Spacer(minLength: 8)
+                
+                HStack(spacing: 6) {
+                    if !isAuthorized {
+                        Button(action: onRequestPermission) {
+                            Text("Grant")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(Color.omniAccent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.omniAccent.opacity(0.14))
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(Color.omniAccent.opacity(0.45), lineWidth: 1)
+                                )
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .help("Prompt macOS for \(title) permission")
+                        .accessibilityLabel("Grant \(title) permission")
+                        .accessibilityHint("Triggers the macOS permission prompt")
+                    }
+                    
+                    Button(action: onOpenSettings) {
+                        HStack(spacing: 3) {
+                            Text("Settings")
+                                .font(.system(size: 10, weight: .medium))
+                            Image(systemName: "arrow.up.forward.square")
+                                .font(.system(size: 9.5, weight: .medium))
+                        }
+                        .foregroundColor(Color.omniTextSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.omniPillBackground)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.omniBorder, lineWidth: 1)
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help("Open System Settings for \(title)")
+                    .accessibilityLabel("Open \(title) in System Settings")
+                    .accessibilityHint("Opens macOS Privacy & Security settings")
+                }
+            }
         }
     }
 }

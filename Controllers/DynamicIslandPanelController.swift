@@ -315,15 +315,16 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         }
     }
     
-    private func targetCollapsedSize(on screen: NSScreen) -> NSSize {
-        let menuBarH = max(26, min(36, screen.frame.maxY - screen.visibleFrame.maxY))
+    /// Computes the notch-anchored collapsed panel size for a given screen.
+    public func targetCollapsedSize(on screen: NSScreen) -> NSSize {
+        let menuBarH = max(24, min(36, screen.frame.maxY - screen.visibleFrame.maxY))
         if screen.hasHardwareNotch {
             let notchW = screen.notchRect?.width ?? 176
-            let notchH = max(32, screen.notchRect?.height ?? menuBarH)
-            // Include +4pt bottom clearance for unclipped curved corner rim & shadow, plus generous side wings for concave ears
-            return NSSize(width: max(256, notchW + 84), height: notchH + 4)
+            let notchH = max(28, screen.notchRect?.height ?? menuBarH)
+            // Sit flush inside the physical camera housing (+2pt per side for hover bezel, exact notch height)
+            return NSSize(width: max(168, ceil(notchW + 4)), height: ceil(notchH))
         } else {
-            return NSSize(width: 184, height: menuBarH + 4)
+            return NSSize(width: 122, height: ceil(menuBarH))
         }
     }
     

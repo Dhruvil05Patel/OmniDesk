@@ -120,8 +120,10 @@ public struct DynamicIslandContainerView: View {
         .preferredColorScheme(.dark)
         .animation(.spring(response: 0.26, dampingFraction: 0.84), value: controller.isExpanded)
         .animation(.easeInOut(duration: 0.2), value: policyGate.activeRequest?.id)
-        .onPreferenceChange(IslandHeightPreferenceKey.self) { height in
-            controller.updateExpandedHeight(height)
+        .onPreferenceChange(IslandHeightPreferenceKey.self) { newHeight in
+            DispatchQueue.main.async {
+                controller.updateExpandedHeight(newHeight)
+            }
         }
         .onChange(of: controller.isExpanded) { _, expanded in
             if expanded && controller.expansionReason == .pinned && policyGate.activeRequest == nil {
@@ -168,52 +170,51 @@ public struct DynamicIslandContainerView: View {
     // MARK: - Collapsed Notch Pill View
     
     private var collapsedPillView: some View {
-        let notchShape = DynamicIslandNotchShape(topCurveRadius: 8, bottomCornerRadius: 16)
-        return HStack(spacing: 6) {
+        let notchShape = DynamicIslandNotchShape(topCurveRadius: controller.hasNotch ? 2 : 4, bottomCornerRadius: controller.hasNotch ? 8 : 11)
+        let strokeOpacity: Double = {
+            if isHovered { return 0.28 }
+            return controller.hasNotch ? 0.0 : 0.14
+        }()
+        return ZStack {
             if controller.hasNotch {
-                // Left ear indicator beside hardware camera notch
-                collapsedStatusGlyph
-                    .frame(width: 22, alignment: .center)
-                
-                Spacer(minLength: max(120, controller.activeNotchRect.width + 6))
-                
-                // Right ear subtle indicator
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundColor(DynamicIslandPalette.textSecondary)
-                    .frame(width: 22, alignment: .center)
+                // Hidden stealth cutout matching physical notch bounds until hovered or active
+                notchShape
+                    .fill(Color.black)
+                    .overlay(
+                        notchShape
+                            .inset(by: 0.5)
+                            .stroke(Color.white.opacity(strokeOpacity), lineWidth: 1)
+                    )
             } else {
-                // Compact top-bezel virtual Dynamic Island notch
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     collapsedStatusGlyph
                     
                     Text(collapsedCompactText)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
                         .lineLimit(1)
+                    
+                    Spacer(minLength: 4)
+                    
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
                 }
-                
-                Spacer(minLength: 4)
-                
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundColor(DynamicIslandPalette.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    notchShape
+                        .fill(Color.black)
+                        .overlay(
+                            notchShape
+                                .inset(by: 0.5)
+                                .stroke(Color.white.opacity(strokeOpacity), lineWidth: 1)
+                        )
+                        .shadow(color: Color.black.opacity(0.4), radius: 2, y: 1)
+                )
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            notchShape
-                .fill(Color.black)
-                .overlay(
-                    notchShape
-                        .inset(by: 0.5)
-                        .stroke(Color.white.opacity(isHovered ? 0.28 : 0.14), lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.45), radius: 3, y: 1)
-        )
-        .padding(.bottom, 4)
         .contentShape(notchShape)
         .onTapGesture {
             controller.setExpanded(true, reason: .pinned)
@@ -249,38 +250,38 @@ public struct DynamicIslandContainerView: View {
         if activationEngine.isMuted {
             Image(systemName: "mic.slash.fill")
                 .foregroundColor(Color.omniRed)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 8.5, weight: .bold))
         } else if case .error = activationEngine.state {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundColor(Color.omniAmber)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 8.5, weight: .bold))
         } else if activationEngine.state == .awake {
             Image(systemName: "sparkles")
                 .foregroundColor(Color.omniAccent)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 8.5, weight: .bold))
         } else if isVoiceRecording {
-            HStack(spacing: 2) {
-                ForEach(0..<4) { index in
+            HStack(spacing: 1.5) {
+                ForEach(0..<3) { index in
                     RoundedRectangle(cornerRadius: 1)
                         .fill(Color.omniAccent)
-                        .frame(width: 2.5, height: max(4, CGFloat(liveAudioLevel * 20) + CGFloat(index * 2)))
+                        .frame(width: 2, height: max(4, CGFloat(liveAudioLevel * 16) + CGFloat(index * 2)))
                 }
             }
-            .frame(height: 14)
+            .frame(height: 12)
         } else if policyGate.activeRequest != nil {
             Image(systemName: "exclamationmark.shield.fill")
                 .symbolRenderingMode(.multicolor)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 8.5, weight: .bold))
         } else if activationEngine.isWakeWordEnabled {
             Circle()
                 .fill(Color.omniAccent)
-                .frame(width: 7, height: 7)
-                .shadow(color: Color.omniAccent.opacity(0.8), radius: 4)
+                .frame(width: 5.5, height: 5.5)
+                .shadow(color: Color.omniAccent.opacity(0.8), radius: 3)
         } else {
             Circle()
                 .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
-                .frame(width: 7, height: 7)
-                .shadow(color: (viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber).opacity(0.6), radius: 3)
+                .frame(width: 5.5, height: 5.5)
+                .shadow(color: (viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber).opacity(0.6), radius: 2.5)
         }
     }
     
@@ -642,6 +643,9 @@ public struct DynamicIslandContainerView: View {
                 }
             }
             
+            // Context & One-Shot OCR Controls
+            contextControlsBar
+            
             // Text Command Input Field
             HStack(spacing: 8) {
                 ZStack(alignment: .leading) {
@@ -745,7 +749,131 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var maxReplyScrollHeight: CGFloat {
-        min(135, max(64, controller.maxExpandedContentHeight - 295))
+        min(135, max(64, controller.maxExpandedContentHeight - 320))
+    }
+    
+    private var contextChipLabel: String {
+        guard viewModel.includeScreenContextByDefault else {
+            return "Context: Off"
+        }
+        return viewModel.activeExternalAppName.isEmpty
+            ? "Context: Ready"
+            : "Context: \(viewModel.activeExternalAppName)"
+    }
+    
+    private var contextChipAccessibilityValue: String {
+        guard viewModel.includeScreenContextByDefault else {
+            return "Off"
+        }
+        return viewModel.activeExternalAppName.isEmpty
+            ? "On, waiting for external application"
+            : "On, \(viewModel.activeExternalAppName)"
+    }
+    
+    private var contextChipHelpText: String {
+        if viewModel.includeScreenContextByDefault {
+            let target = viewModel.activeExternalAppName.isEmpty ? "the active external app" : viewModel.activeExternalAppName
+            return "Sharing active window & selection context from \(target) (click to turn off)"
+        }
+        return "Screen context sharing is off (click to include active app & selected text)"
+    }
+    
+    private var contextControlsBar: some View {
+        HStack(spacing: 6) {
+            Button(action: {
+                controller.pinExpansion()
+                viewModel.includeScreenContextByDefault.toggle()
+            }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(viewModel.includeScreenContextByDefault ? Color.omniAccent : DynamicIslandPalette.textMuted)
+                    
+                    Text(contextChipLabel)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(viewModel.includeScreenContextByDefault ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
+                .background(
+                    ZStack {
+                        DynamicIslandPalette.controlFill
+                        if viewModel.includeScreenContextByDefault {
+                            Color.omniAccent.opacity(0.14)
+                        }
+                    }
+                )
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            viewModel.includeScreenContextByDefault
+                                ? Color.omniAccent.opacity(0.45)
+                                : DynamicIslandPalette.inputStroke,
+                            lineWidth: 1
+                        )
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .help(contextChipHelpText)
+            .accessibilityLabel("Active screen context")
+            .accessibilityValue(contextChipAccessibilityValue)
+            .accessibilityHint("Toggles sharing the active application and selected text with commands")
+            
+            Button(action: {
+                controller.pinExpansion()
+                viewModel.attachScreenOCRForNextTurn.toggle()
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "doc.text.viewfinder")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(viewModel.attachScreenOCRForNextTurn ? Color.omniAccent : DynamicIslandPalette.textSecondary)
+                    
+                    Text("OCR")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(viewModel.attachScreenOCRForNextTurn ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
+                    
+                    if viewModel.attachScreenOCRForNextTurn {
+                        Circle()
+                            .fill(Color.omniAccent)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
+                .background(
+                    ZStack {
+                        DynamicIslandPalette.controlFill
+                        if viewModel.attachScreenOCRForNextTurn {
+                            Color.omniAccent.opacity(0.20)
+                        }
+                    }
+                )
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            viewModel.attachScreenOCRForNextTurn
+                                ? Color.omniAccent.opacity(0.85)
+                                : DynamicIslandPalette.inputStroke,
+                            lineWidth: 1
+                        )
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .help(viewModel.attachScreenOCRForNextTurn
+                  ? "Window OCR armed for next command (click to disarm)"
+                  : "Attach on-demand window OCR for next command")
+            .accessibilityLabel("Window OCR for next command")
+            .accessibilityValue(viewModel.attachScreenOCRForNextTurn ? "Armed" : "Off")
+            .accessibilityHint("Captures a single frame of the active window for OCR on your next command")
+            
+            Spacer(minLength: 0)
+        }
     }
     
     private var assistantReplyCard: some View {
@@ -959,6 +1087,8 @@ extension AgentToolTraceStep {
             return "Tasks"
         } else if toolName.hasPrefix("apps_") {
             return "Apps"
+        } else if toolName.hasPrefix("screen_") {
+            return "Screen"
         }
         let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
         return prefix.isEmpty ? "Tool" : prefix.capitalized

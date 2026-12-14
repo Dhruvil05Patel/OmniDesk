@@ -9,12 +9,12 @@ import Foundation
 import AppKit
 
 /// Protocol abstracting AppleScript execution for testability and isolation.
-public protocol AppleScriptRunnerProtocol: Sendable {
+public nonisolated protocol AppleScriptRunnerProtocol: Sendable {
     func execute(script: String) throws -> String
 }
 
 /// Default implementation executing compiled AppleScript via NSAppleScript.
-public final class SystemAppleScriptRunner: AppleScriptRunnerProtocol, @unchecked Sendable {
+public nonisolated final class SystemAppleScriptRunner: AppleScriptRunnerProtocol, @unchecked Sendable {
     public init() {}
     
     public func execute(script: String) throws -> String {
