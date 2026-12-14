@@ -55,6 +55,9 @@ public final class ActionHandler: @unchecked Sendable {
         
         let tasks = TaskConnector()
         register(connector: tasks)
+        
+        let screen = ScreenContextConnector()
+        register(connector: screen)
     }
     
     public func register(connector: any Connector) {

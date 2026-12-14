@@ -8,6 +8,8 @@
 import Foundation
 import Combine
 import SwiftUI
+import ApplicationServices
+import CoreGraphics
 
 enum AssistantStatus: Equatable {
     case idle
@@ -23,6 +25,7 @@ public final class MainViewModel: ObservableObject {
     public static let shared = MainViewModel(isShared: true)
     
     private let storageKey = "omni_saved_tasks_v1"
+    private static let includeScreenContextDefaultsKey = "omni_include_screen_context"
     private let isSharedInstance: Bool
     
     @Published var tasks: [TodoTask] = [] {
@@ -35,8 +38,19 @@ public final class MainViewModel: ObservableObject {
     @Published public private(set) var latestAssistantReply: String = ""
     @Published public private(set) var latestToolTrace: [AgentToolTraceStep] = []
     @Published public private(set) var hasActiveConversation: Bool = false
+    @Published public var includeScreenContextByDefault: Bool {
+        didSet {
+            UserDefaults.standard.set(includeScreenContextByDefault, forKey: Self.includeScreenContextDefaultsKey)
+        }
+    }
+    @Published public var attachScreenOCRForNextTurn: Bool = false
+    @Published public private(set) var activeExternalAppName: String = ""
+    @Published public private(set) var isAccessibilityTrusted: Bool = false
+    @Published public private(set) var isScreenRecordingAuthorized: Bool = false
     
     private var _orchestrator: AgentOrchestrator?
+    private let injectedScreenContextConnector: ScreenContextConnector?
+    private var cancellables = Set<AnyCancellable>()
     private var orchestrator: AgentOrchestrator {
         if let existing = _orchestrator {
             return existing
@@ -47,19 +61,107 @@ public final class MainViewModel: ObservableObject {
     }
     
     public convenience init() {
-        self.init(isShared: false, orchestrator: nil)
+        self.init(isShared: false, orchestrator: nil, screenContextConnector: nil, appTracker: nil)
     }
     
     public convenience init(orchestrator: AgentOrchestrator) {
-        self.init(isShared: false, orchestrator: orchestrator)
+        self.init(isShared: false, orchestrator: orchestrator, screenContextConnector: nil, appTracker: nil)
     }
     
-    private init(isShared: Bool, orchestrator: AgentOrchestrator? = nil) {
+    public convenience init(
+        orchestrator: AgentOrchestrator?,
+        screenContextConnector: ScreenContextConnector?,
+        appTracker: ActiveAppTracker? = nil
+    ) {
+        self.init(
+            isShared: false,
+            orchestrator: orchestrator,
+            screenContextConnector: screenContextConnector,
+            appTracker: appTracker
+        )
+    }
+    
+    private init(
+        isShared: Bool,
+        orchestrator: AgentOrchestrator? = nil,
+        screenContextConnector: ScreenContextConnector? = nil,
+        appTracker: ActiveAppTracker? = nil
+    ) {
         self.isSharedInstance = isShared
         self._orchestrator = orchestrator
+        self.injectedScreenContextConnector = screenContextConnector
+        if UserDefaults.standard.object(forKey: Self.includeScreenContextDefaultsKey) == nil {
+            self.includeScreenContextByDefault = true
+        } else {
+            self.includeScreenContextByDefault = UserDefaults.standard.bool(forKey: Self.includeScreenContextDefaultsKey)
+        }
         self.tasks = Self.loadStoredTasks()
         setupVoiceActivationEngine()
         setupSafetyGateVoiceBridge()
+        setupActiveAppObservation(isShared: isShared, orchestrator: orchestrator, appTracker: appTracker)
+        refreshContextPermissions()
+    }
+    
+    private func setupActiveAppObservation(
+        isShared: Bool,
+        orchestrator: AgentOrchestrator?,
+        appTracker: ActiveAppTracker?
+    ) {
+        let trackerToObserve: ActiveAppTracker?
+        if let appTracker {
+            trackerToObserve = appTracker
+        } else if isShared || (orchestrator == nil && injectedScreenContextConnector == nil) {
+            trackerToObserve = .shared
+        } else {
+            trackerToObserve = nil
+        }
+        
+        guard let trackerToObserve else { return }
+        activeExternalAppName = trackerToObserve.lastExternalApp?.appName ?? ""
+        trackerToObserve.$lastExternalApp
+            .receive(on: RunLoop.main)
+            .sink { [weak self] snapshot in
+                self?.activeExternalAppName = snapshot?.appName ?? ""
+            }
+            .store(in: &cancellables)
+    }
+    
+    /// Refreshes Accessibility and Screen Recording TCC permission status without prompting the user.
+    public func refreshContextPermissions() {
+        if let connector = injectedScreenContextConnector {
+            isAccessibilityTrusted = connector.isAccessibilityTrusted()
+            isScreenRecordingAuthorized = connector.hasScreenCapturePermission()
+        } else {
+            isAccessibilityTrusted = AXIsProcessTrusted()
+            isScreenRecordingAuthorized = CGPreflightScreenCaptureAccess()
+        }
+    }
+    
+    /// Requests Accessibility trust from macOS and refreshes cached permission flags.
+    @discardableResult
+    public func requestAccessibilityPermission() -> Bool {
+        let granted: Bool
+        if let connector = injectedScreenContextConnector {
+            granted = connector.requestAccessibilityPermission()
+        } else {
+            let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+            granted = AXIsProcessTrustedWithOptions(options)
+        }
+        refreshContextPermissions()
+        return granted
+    }
+    
+    /// Requests Screen Recording permission from macOS and refreshes cached permission flags.
+    @discardableResult
+    public func requestScreenRecordingPermission() -> Bool {
+        let granted: Bool
+        if let connector = injectedScreenContextConnector {
+            granted = connector.requestScreenCapturePermission()
+        } else {
+            granted = CGRequestScreenCaptureAccess()
+        }
+        refreshContextPermissions()
+        return granted
     }
     
     private func setupVoiceActivationEngine() {
@@ -172,9 +274,31 @@ public final class MainViewModel: ObservableObject {
         }
         
         status = .processing
+        let shouldIncludeContext = includeScreenContextByDefault
+        let shouldAttachOCR = attachScreenOCRForNextTurn
+        if shouldAttachOCR {
+            attachScreenOCRForNextTurn = false
+        }
+        let contextConnector: ScreenContextConnector?
+        if let injectedScreenContextConnector {
+            contextConnector = injectedScreenContextConnector
+        } else if isSharedInstance {
+            contextConnector = (ActionHandler.shared.connector(for: ScreenContextConnector.connectorId) as? ScreenContextConnector)
+                ?? ScreenContextConnector()
+        } else {
+            contextConnector = nil
+        }
         
         Task {
-            let result = await orchestrator.execute(userInput: trimmed)
+            let screenContext = await Self.gatherTurnScreenContext(
+                connector: contextConnector,
+                includeLightweightContext: shouldIncludeContext,
+                includeWindowOCR: shouldAttachOCR
+            )
+            if shouldAttachOCR {
+                self.refreshContextPermissions()
+            }
+            let result = await orchestrator.execute(userInput: trimmed, screenContext: screenContext)
             
             self.latestToolTrace = result.toolTrace
             self.hasActiveConversation = orchestrator.hasActiveConversation
@@ -215,6 +339,44 @@ public final class MainViewModel: ObservableObject {
                 VoiceActivationEngine.shared.transition(to: .listening)
             }
         }
+    }
+    
+    private static func gatherTurnScreenContext(
+        connector: ScreenContextConnector?,
+        includeLightweightContext: Bool,
+        includeWindowOCR: Bool
+    ) async -> String? {
+        guard let connector else { return nil }
+        guard includeLightweightContext || includeWindowOCR else { return nil }
+        
+        var baseContext: ActiveAppContext?
+        if includeLightweightContext {
+            if connector.isAccessibilityTrusted() {
+                baseContext = await connector.collectLightweightContextSummary(maxSelectionChars: 1000)
+            } else if let snapshot = await connector.currentExternalAppSnapshot() {
+                baseContext = ActiveAppContext(
+                    appName: snapshot.appName,
+                    bundleIdentifier: snapshot.bundleIdentifier,
+                    pid: snapshot.pid
+                )
+            }
+        }
+        
+        var ocrText: String?
+        if includeWindowOCR {
+            var authorized = connector.hasScreenCapturePermission()
+            if !authorized {
+                authorized = connector.requestScreenCapturePermission()
+            }
+            if authorized {
+                ocrText = try? await connector.captureActiveWindowOCR(
+                    windowTitle: baseContext?.windowTitle,
+                    maxChars: 2500
+                )
+            }
+        }
+        
+        return ScreenContextConnector.formatContextSummary(context: baseContext, ocrText: ocrText)
     }
     
     /// Produces a concise, TTS-friendly summary capped at `maxLength` characters (default: 220).
