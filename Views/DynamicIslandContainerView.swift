@@ -120,8 +120,10 @@ public struct DynamicIslandContainerView: View {
         .preferredColorScheme(.dark)
         .animation(.spring(response: 0.26, dampingFraction: 0.84), value: controller.isExpanded)
         .animation(.easeInOut(duration: 0.2), value: policyGate.activeRequest?.id)
-        .onPreferenceChange(IslandHeightPreferenceKey.self) { height in
-            controller.updateExpandedHeight(height)
+        .onPreferenceChange(IslandHeightPreferenceKey.self) { newHeight in
+            DispatchQueue.main.async {
+                controller.updateExpandedHeight(newHeight)
+            }
         }
         .onChange(of: controller.isExpanded) { _, expanded in
             if expanded && controller.expansionReason == .pinned && policyGate.activeRequest == nil {
@@ -642,6 +644,9 @@ public struct DynamicIslandContainerView: View {
                 }
             }
             
+            // Context & One-Shot OCR Controls
+            contextControlsBar
+            
             // Text Command Input Field
             HStack(spacing: 8) {
                 ZStack(alignment: .leading) {
@@ -745,7 +750,131 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var maxReplyScrollHeight: CGFloat {
-        min(135, max(64, controller.maxExpandedContentHeight - 295))
+        min(135, max(64, controller.maxExpandedContentHeight - 320))
+    }
+    
+    private var contextChipLabel: String {
+        guard viewModel.includeScreenContextByDefault else {
+            return "Context: Off"
+        }
+        return viewModel.activeExternalAppName.isEmpty
+            ? "Context: Ready"
+            : "Context: \(viewModel.activeExternalAppName)"
+    }
+    
+    private var contextChipAccessibilityValue: String {
+        guard viewModel.includeScreenContextByDefault else {
+            return "Off"
+        }
+        return viewModel.activeExternalAppName.isEmpty
+            ? "On, waiting for external application"
+            : "On, \(viewModel.activeExternalAppName)"
+    }
+    
+    private var contextChipHelpText: String {
+        if viewModel.includeScreenContextByDefault {
+            let target = viewModel.activeExternalAppName.isEmpty ? "the active external app" : viewModel.activeExternalAppName
+            return "Sharing active window & selection context from \(target) (click to turn off)"
+        }
+        return "Screen context sharing is off (click to include active app & selected text)"
+    }
+    
+    private var contextControlsBar: some View {
+        HStack(spacing: 6) {
+            Button(action: {
+                controller.pinExpansion()
+                viewModel.includeScreenContextByDefault.toggle()
+            }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(viewModel.includeScreenContextByDefault ? Color.omniAccent : DynamicIslandPalette.textMuted)
+                    
+                    Text(contextChipLabel)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(viewModel.includeScreenContextByDefault ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
+                .background(
+                    ZStack {
+                        DynamicIslandPalette.controlFill
+                        if viewModel.includeScreenContextByDefault {
+                            Color.omniAccent.opacity(0.14)
+                        }
+                    }
+                )
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            viewModel.includeScreenContextByDefault
+                                ? Color.omniAccent.opacity(0.45)
+                                : DynamicIslandPalette.inputStroke,
+                            lineWidth: 1
+                        )
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .help(contextChipHelpText)
+            .accessibilityLabel("Active screen context")
+            .accessibilityValue(contextChipAccessibilityValue)
+            .accessibilityHint("Toggles sharing the active application and selected text with commands")
+            
+            Button(action: {
+                controller.pinExpansion()
+                viewModel.attachScreenOCRForNextTurn.toggle()
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "doc.text.viewfinder")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(viewModel.attachScreenOCRForNextTurn ? Color.omniAccent : DynamicIslandPalette.textSecondary)
+                    
+                    Text("OCR")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(viewModel.attachScreenOCRForNextTurn ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
+                    
+                    if viewModel.attachScreenOCRForNextTurn {
+                        Circle()
+                            .fill(Color.omniAccent)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
+                .background(
+                    ZStack {
+                        DynamicIslandPalette.controlFill
+                        if viewModel.attachScreenOCRForNextTurn {
+                            Color.omniAccent.opacity(0.20)
+                        }
+                    }
+                )
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            viewModel.attachScreenOCRForNextTurn
+                                ? Color.omniAccent.opacity(0.85)
+                                : DynamicIslandPalette.inputStroke,
+                            lineWidth: 1
+                        )
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .help(viewModel.attachScreenOCRForNextTurn
+                  ? "Window OCR armed for next command (click to disarm)"
+                  : "Attach on-demand window OCR for next command")
+            .accessibilityLabel("Window OCR for next command")
+            .accessibilityValue(viewModel.attachScreenOCRForNextTurn ? "Armed" : "Off")
+            .accessibilityHint("Captures a single frame of the active window for OCR on your next command")
+            
+            Spacer(minLength: 0)
+        }
     }
     
     private var assistantReplyCard: some View {
@@ -959,6 +1088,8 @@ extension AgentToolTraceStep {
             return "Tasks"
         } else if toolName.hasPrefix("apps_") {
             return "Apps"
+        } else if toolName.hasPrefix("screen_") {
+            return "Screen"
         }
         let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
         return prefix.isEmpty ? "Tool" : prefix.capitalized
