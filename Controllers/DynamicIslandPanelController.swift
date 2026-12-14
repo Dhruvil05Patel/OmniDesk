@@ -320,11 +320,11 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         let menuBarH = max(24, min(36, screen.frame.maxY - screen.visibleFrame.maxY))
         if screen.hasHardwareNotch {
             let notchW = screen.notchRect?.width ?? 176
-            let notchH = max(30, screen.notchRect?.height ?? menuBarH)
-            // Ultra-slim notch-hugging profile: 4pt top concave flare + 9pt side ear per side (+26pt total) and +1pt bottom rim clearance
-            return NSSize(width: max(186, ceil(notchW + 26)), height: ceil(notchH + 1))
+            let notchH = max(28, screen.notchRect?.height ?? menuBarH)
+            // Sit flush inside the physical camera housing (+2pt per side for hover bezel, exact notch height)
+            return NSSize(width: max(168, ceil(notchW + 4)), height: ceil(notchH))
         } else {
-            return NSSize(width: 136, height: ceil(menuBarH + 1))
+            return NSSize(width: 122, height: ceil(menuBarH))
         }
     }
     

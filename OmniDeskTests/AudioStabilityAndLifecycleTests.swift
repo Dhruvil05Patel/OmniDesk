@@ -200,9 +200,10 @@ final class AudioStabilityAndLifecycleTests: XCTestCase {
         XCTAssertEqual(panel.frame.maxY, screen.frame.maxY, accuracy: 2.0, "Collapsed Dynamic Island must live flush against the top screen bezel.")
         let collapsedSize = controller.targetCollapsedSize(on: screen)
         if let notchRect = screen.notchRect {
-            XCTAssertLessThanOrEqual(collapsedSize.width, ceil(notchRect.width + 28.0), "Collapsed Dynamic Island wings must hug the MacBook notch tightly.")
+            XCTAssertLessThanOrEqual(collapsedSize.width, ceil(notchRect.width + 8.0), "Collapsed Dynamic Island must sit nearly flush within the MacBook notch.")
+            XCTAssertLessThanOrEqual(collapsedSize.height, ceil(notchRect.height + 1.0), "Collapsed Dynamic Island height must not protrude below the notch.")
         } else {
-            XCTAssertLessThanOrEqual(collapsedSize.width, 144.0)
+            XCTAssertLessThanOrEqual(collapsedSize.width, 130.0)
         }
         
         controller.setExpanded(true, reason: .hover)

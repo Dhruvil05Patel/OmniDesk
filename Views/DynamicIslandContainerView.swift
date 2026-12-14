@@ -170,22 +170,22 @@ public struct DynamicIslandContainerView: View {
     // MARK: - Collapsed Notch Pill View
     
     private var collapsedPillView: some View {
-        let notchShape = DynamicIslandNotchShape(topCurveRadius: 4, bottomCornerRadius: 11)
-        return HStack(spacing: 0) {
+        let notchShape = DynamicIslandNotchShape(topCurveRadius: controller.hasNotch ? 2 : 4, bottomCornerRadius: controller.hasNotch ? 8 : 11)
+        let strokeOpacity: Double = {
+            if isHovered { return 0.28 }
+            return controller.hasNotch ? 0.0 : 0.14
+        }()
+        return ZStack {
             if controller.hasNotch {
-                // Left ear indicator beside hardware camera notch
-                collapsedStatusGlyph
-                    .frame(width: 9, alignment: .center)
-                
-                Spacer(minLength: max(120, controller.activeNotchRect.width))
-                
-                // Right ear subtle indicator
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 6.5, weight: .bold))
-                    .foregroundColor(DynamicIslandPalette.textSecondary)
-                    .frame(width: 9, alignment: .center)
+                // Hidden stealth cutout matching physical notch bounds until hovered or active
+                notchShape
+                    .fill(Color.black)
+                    .overlay(
+                        notchShape
+                            .inset(by: 0.5)
+                            .stroke(Color.white.opacity(strokeOpacity), lineWidth: 1)
+                    )
             } else {
-                // Compact top-bezel virtual Dynamic Island notch
                 HStack(spacing: 4) {
                     collapsedStatusGlyph
                     
@@ -193,29 +193,28 @@ public struct DynamicIslandContainerView: View {
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
                         .lineLimit(1)
+                    
+                    Spacer(minLength: 4)
+                    
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
                 }
-                
-                Spacer(minLength: 4)
-                
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7.5, weight: .bold))
-                    .foregroundColor(DynamicIslandPalette.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    notchShape
+                        .fill(Color.black)
+                        .overlay(
+                            notchShape
+                                .inset(by: 0.5)
+                                .stroke(Color.white.opacity(strokeOpacity), lineWidth: 1)
+                        )
+                        .shadow(color: Color.black.opacity(0.4), radius: 2, y: 1)
+                )
             }
         }
-        .padding(.horizontal, controller.hasNotch ? 4 : 9)
-        .padding(.bottom, 1)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            notchShape
-                .fill(Color.black)
-                .overlay(
-                    notchShape
-                        .inset(by: 0.5)
-                        .stroke(Color.white.opacity(isHovered ? 0.28 : 0.14), lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.42), radius: 2, y: 1)
-        )
-        .padding(.bottom, 1)
         .contentShape(notchShape)
         .onTapGesture {
             controller.setExpanded(true, reason: .pinned)
