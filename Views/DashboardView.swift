@@ -632,27 +632,142 @@ struct SettingsView: View {
                         Divider()
                             .background(Color.omniBorder)
                         
-                        // Voice Selection
+                        // Voice Engine Picker (Auto / Groq Orpheus / Apple Natural)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Voice Engine")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(Color.omniTextSecondary)
+                                Text(ttsProviderModeSummary(ackPlayer.ttsConfig.providerMode))
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(Color.omniTextMuted)
+                            }
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { ackPlayer.ttsConfig.providerMode },
+                                set: {
+                                    var cfg = ackPlayer.ttsConfig
+                                    cfg.providerMode = $0
+                                    ackPlayer.updateTTSConfig(cfg)
+                                }
+                            )) {
+                                ForEach(TTSProviderMode.allCases) { mode in
+                                    Text(ttsProviderModeLabel(mode)).tag(mode)
+                                }
+                            }
+                            .pickerStyle(MenuPickerStyle())
+                            .frame(width: 220)
+                            .accessibilityLabel("Voice Engine")
+                            .accessibilityHint("Selects between Groq Orpheus neural voice, offline Apple natural voice, or automatic fallback")
+                        }
+                        
+                        if ackPlayer.ttsConfig.providerMode != .appleSystem {
+                            // Orpheus Persona Picker
+                            HStack {
+                                Text("Orpheus Persona")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(Color.omniTextSecondary)
+                                Spacer()
+                                Picker("", selection: Binding(
+                                    get: {
+                                        let current = ackPlayer.ttsConfig.orpheusVoiceName
+                                        return TTSVoiceConfig.defaultOrpheusVoices.contains(current) ? current : "troy"
+                                    },
+                                    set: {
+                                        var cfg = ackPlayer.ttsConfig
+                                        cfg.orpheusVoiceName = $0
+                                        ackPlayer.updateTTSConfig(cfg)
+                                    }
+                                )) {
+                                    ForEach(TTSVoiceConfig.defaultOrpheusVoices, id: \.self) { voice in
+                                        Text(voice.capitalized).tag(voice)
+                                    }
+                                }
+                                .pickerStyle(MenuPickerStyle())
+                                .frame(width: 220)
+                                .accessibilityLabel("Orpheus Persona")
+                                .accessibilityHint("Selects the Groq Orpheus speaking voice persona")
+                            }
+                            
+                            if ackPlayer.orpheusTermsRequired {
+                                HStack(alignment: .center, spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(Color.omniAmber)
+                                    
+                                    Text("Accept Groq Orpheus terms once in Groq Console to activate cloud neural speech. Apple Natural is used meanwhile.")
+                                        .font(.system(size: 9.5))
+                                        .foregroundColor(Color.omniTextSecondary)
+                                        .lineSpacing(1.5)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    
+                                    Spacer(minLength: 4)
+                                    
+                                    Button(action: openOrpheusTermsConsole) {
+                                        HStack(spacing: 3) {
+                                            Text("Accept Terms")
+                                                .font(.system(size: 10, weight: .semibold))
+                                            Image(systemName: "arrow.up.forward.square")
+                                                .font(.system(size: 9, weight: .semibold))
+                                        }
+                                        .foregroundColor(Color.omniTextPrimary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4.5)
+                                        .background(Color.omniAmber.opacity(0.22))
+                                        .clipShape(Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(Color.omniAmber.opacity(0.55), lineWidth: 1)
+                                        )
+                                        .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(PlainButtonStyle())
+                                    .help("Open Groq Console to accept Orpheus model terms")
+                                    .accessibilityLabel("Accept Terms")
+                                    .accessibilityHint("Opens Groq Console in your browser to accept Orpheus model terms")
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(Color.omniAmber.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Color.omniAmber.opacity(0.35), lineWidth: 1)
+                                )
+                                .accessibilityElement(children: .contain)
+                            }
+                        }
+                        
+                        // System Voice Selection (sorted Premium -> Enhanced -> Standard)
+                        let availableVoices = ackPlayer.fetchAvailableVoices()
                         HStack {
                             Text("System Voice")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundColor(Color.omniTextSecondary)
                             Spacer()
                             Picker("", selection: Binding(
-                                get: { ackPlayer.ttsConfig.selectedVoiceIdentifier ?? "default" },
+                                get: {
+                                    if let savedId = ackPlayer.ttsConfig.selectedVoiceIdentifier,
+                                       availableVoices.contains(where: { $0.id == savedId }) {
+                                        return savedId
+                                    }
+                                    return "default"
+                                },
                                 set: {
                                     var cfg = ackPlayer.ttsConfig
                                     cfg.selectedVoiceIdentifier = ($0 == "default" ? nil : $0)
                                     ackPlayer.updateTTSConfig(cfg)
                                 }
                             )) {
-                                Text("System Default (en-US)").tag("default")
-                                ForEach(ackPlayer.fetchAvailableVoices()) { voice in
+                                Text("Auto Best Natural Voice").tag("default")
+                                ForEach(availableVoices) { voice in
                                     Text("\(voice.name) (\(voice.language) • \(voice.quality))").tag(voice.id)
                                 }
                             }
                             .pickerStyle(MenuPickerStyle())
                             .frame(width: 220)
+                            .accessibilityLabel("System Voice")
+                            .accessibilityHint("Selects an installed offline Apple voice or automatically picks the highest quality natural voice")
                         }
                         
                         // Speech Rate Slider
@@ -678,11 +793,33 @@ struct SettingsView: View {
                                     step: 0.02
                                 )
                                 .frame(width: 120)
+                                .accessibilityLabel("Speech Speed")
+                                .accessibilityHint("Adjusts offline speech synthesis rate")
                                 Text("Fast")
                                     .font(.system(size: 9))
                                     .foregroundColor(Color.omniTextMuted)
                             }
                         }
+                        
+                        // Voice Preview, Apple Premium Voices Link & Active Provider Badge
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                testVoiceButton
+                                downloadAppleVoicesButton
+                                Spacer(minLength: 4)
+                                ttsProviderReadoutBadge
+                            }
+                            
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    testVoiceButton
+                                    Spacer(minLength: 4)
+                                    downloadAppleVoicesButton
+                                }
+                                ttsProviderReadoutBadge
+                            }
+                        }
+                        .padding(.top, 2)
                     }
                     
                     Divider()
@@ -709,6 +846,9 @@ struct SettingsView: View {
                     .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
                 }
                 .minimalCard(padding: 14, cornerRadius: 10)
+                
+                // Cursor Dictation & Inline Rewrite Section
+                cursorDictationSection
                 
                 // Screen & Selection Context Section
                 screenContextSection
@@ -876,6 +1016,194 @@ struct SettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             viewModel.refreshContextPermissions()
+        }
+    }
+    
+    private var testVoiceButton: some View {
+        Button(action: {
+            ackPlayer.previewCurrentVoice()
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Test Voice")
+                    .font(.system(size: 10, weight: .semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundColor(Color.omniAccent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(Color.omniAccent.opacity(0.14))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.omniAccent.opacity(0.45), lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .help("Preview the active voice engine and persona")
+        .accessibilityLabel("Test Voice")
+        .accessibilityHint("Plays a short spoken preview using your current voice settings")
+    }
+    
+    private var downloadAppleVoicesButton: some View {
+        Button(action: openSpokenContentSettings) {
+            HStack(spacing: 4) {
+                Text("Download Apple Premium Voices…")
+                    .font(.system(size: 10, weight: .medium))
+                    .fixedSize(horizontal: true, vertical: false)
+                Image(systemName: "arrow.up.forward.square")
+                    .font(.system(size: 9, weight: .medium))
+            }
+            .foregroundColor(Color.omniTextSecondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4.5)
+            .background(Color.omniPillBackground)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.omniBorder, lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .help("Open macOS Accessibility Spoken Content settings to download Premium offline voices")
+        .accessibilityLabel("Download Apple Premium Voices")
+        .accessibilityHint("Opens macOS System Settings Spoken Content to download high-quality offline voices")
+    }
+    
+    private var ttsProviderReadoutBadge: some View {
+        Text(ackPlayer.lastTTSProviderUsed)
+            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+            .foregroundColor(Color.omniTextMuted)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(Color.omniPillBackground)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.omniBorder, lineWidth: 1)
+            )
+            .help("Last active voice output provider")
+            .accessibilityLabel("Last TTS provider used: \(ackPlayer.lastTTSProviderUsed)")
+    }
+    
+    private var cursorDictationSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "text.cursor")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                
+                Text("CURSOR DICTATION & REWRITE")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            Toggle(isOn: $viewModel.autoApproveCursorDictation) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Insert dictation without confirmation")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("⌥⇧D pastes cleaned speech directly; ⌥⇧R selection rewrite keeps confirmation preview enabled")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Insert dictation without confirmation")
+            .accessibilityHint("Pastes Option Shift D dictation directly at the cursor while keeping confirmation preview enabled for Option Shift R selection rewrites")
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            ContextPermissionRow(
+                title: "PostEvent & Accessibility (AX)",
+                subtitle: "Required for ⌥⇧D cursor paste and ⌥⇧R inline selection rewrite",
+                isAuthorized: viewModel.hasTextInjectionPermission,
+                onRequestPermission: {
+                    viewModel.requestTextInjectionPermission()
+                },
+                onOpenSettings: {
+                    openSystemPrivacySettings(anchor: "Privacy_Accessibility")
+                }
+            )
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            HStack(spacing: 14) {
+                HStack(spacing: 6) {
+                    KeyboardShortcutBadge(shortcut: "⌥⇧D")
+                    Text("Dictate at Cursor")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                }
+                
+                HStack(spacing: 6) {
+                    KeyboardShortcutBadge(shortcut: "⌥⇧R")
+                    Text("Rewrite Selection")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                }
+                
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Keyboard shortcuts: Option Shift D to dictate at cursor, Option Shift R to rewrite selection")
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+    
+    private func ttsProviderModeLabel(_ mode: TTSProviderMode) -> String {
+        switch mode {
+        case .auto:
+            return "Auto (Orpheus + Local)"
+        case .groqOrpheus:
+            return "Groq Orpheus Neural"
+        case .appleSystem:
+            return "Apple Natural (Offline)"
+        }
+    }
+    
+    private func ttsProviderModeSummary(_ mode: TTSProviderMode) -> String {
+        switch mode {
+        case .auto:
+            return "Groq Orpheus cloud neural voice with offline Apple fallback"
+        case .groqOrpheus:
+            return "Expressive Groq Orpheus cloud neural voice"
+        case .appleSystem:
+            return "100% offline Apple Premium & Enhanced speech synthesis"
+        }
+    }
+    
+    private func openOrpheusTermsConsole() {
+        let targetURL = GroqOrpheusTTSService.termsConsoleURL
+            ?? URL(string: "https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english")
+        if let url = targetURL {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    
+    private func openSpokenContentSettings() {
+        let candidateURLs = [
+            "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?SpokenContent",
+            "x-apple.systempreferences:com.apple.Accessibility",
+            "x-apple.systempreferences:com.apple.preference.universalaccess?Speaking"
+        ]
+        for urlString in candidateURLs {
+            if let url = URL(string: urlString), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+        if let settingsAppURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") {
+            NSWorkspace.shared.open(settingsAppURL)
         }
     }
     
