@@ -1,43 +1,48 @@
 # OmniDesk 🎙️🖥️
 
 > **Voice-Controlled Universal macOS Operating Layer**  
-> A native Swift & SwiftUI desktop assistant anchored in the macOS notch/top bezel to unify voice dictation, calendar scheduling, desktop automation, and zero-trust action confirmation.
+> A native Swift & SwiftUI desktop assistant living flush inside the macOS notch/top bezel to unify hands-free voice dictation, multi-turn tool orchestration, active screen/selection context, calendar/mail/notes automation, and zero-trust action confirmation.
 
 ---
 
 ## 📌 Project Overview
 
-**OmniDesk** is a native macOS assistant built around an ambient, notch-resident Dynamic Island UI, an always-on/on-demand voice pipeline, Groq Cloud intent classification, extensible desktop connectors, and a zero-trust safety gate.
+**OmniDesk** is a native macOS assistant built around an ultra-slim notch-resident Dynamic Island UI, continuous/on-demand voice capture, a multi-turn tool-calling agent over Groq Cloud, active window/selection/OCR context awareness, desktop connectors, and a zero-trust safety gate.
 
 ### 🚀 What's Implemented
 
 1. **Notch-Resident Dynamic Island & Standalone Windows**:
-   - **Hardware Notch / Top-Bezel Anchoring** ([`DynamicIslandPanelController.swift`](Controllers/DynamicIslandPanelController.swift)): Floats at bezel level (`MainMenu + 3`) flush with the top edge of the screen, with `+4pt` bottom clearance and automatic hover pop-out (`120ms` hover-in / `450ms` hover-out).
-   - **Smooth Bezier Silhouette** ([`DynamicIslandContainerView.swift`](Views/DynamicIslandContainerView.swift)): Uses `DynamicIslandNotchShape` (`Shape` / `InsettableShape`) with hardware-notch ear cutouts, frosted `.hudWindow` backdrop, forced high-contrast Dark HUD palette, first-click focus (`acceptsFirstMouse`), `@FocusState` command input, and `.pinned` expansion during typing, active recording, or safety prompts.
+   - **Flush Notch / Top-Bezel Anchoring** ([`DynamicIslandPanelController.swift`](Controllers/DynamicIslandPanelController.swift)): Lives at bezel level (`MainMenu + 3`) flush against `screen.frame.maxY` inside the hardware camera housing (`max(168, ceil(notchW + 4)) × ceil(notchH)`, fitting `183×32pt` on MacBook Air M3; `122pt` wide on non-notch displays) with hover pop-out (`120ms` in / `450ms` out).
+   - **Smooth Bezier Silhouette & Agent UI** ([`DynamicIslandContainerView.swift`](Views/DynamicIslandContainerView.swift)): Uses `DynamicIslandNotchShape` (`Shape` / `InsettableShape`), frosted `.hudWindow` backdrop, forced high-contrast Dark HUD palette, first-click focus (`acceptsFirstMouse`), `contextControlsBar` (`Context: <App>` toggle + one-shot `OCR` pill), shared `AgentToolTraceStrip` badges, scrollable selectable reply card with **New Chat (`⌘K`)**, and `.pinned` state protection during typing, recording, scrolling, or safety prompts.
    - **Dedicated Windows & Menu Bar**: [`DashboardWindowController.swift`](OmniDesk/Controllers/DashboardWindowController.swift) (`⌘D`), [`SettingsWindowController.swift`](OmniDesk/Controllers/SettingsWindowController.swift) (`⌘,`), and [`MenuBarExtraController.swift`](Controllers/MenuBarExtraController.swift).
 
-2. **Wake Word, Audio Stability & Speech-to-Text**:
-   - **Custom Wake Word (`"Nexus"` / `"Hey Nexus"`)** ([`KeywordsConfig.swift`](OmniDesk/VoiceActivation/KeywordsConfig.swift), [`WakeWordDetector.swift`](OmniDesk/VoiceActivation/WakeWordDetector.swift), [`AudioRingBuffer.swift`](OmniDesk/VoiceActivation/AudioRingBuffer.swift)): Continuous low-power audio ring buffering with wake-word triggering and instant acknowledgement feedback ([`WakeAcknowledgementPlayer.swift`](OmniDesk/VoiceActivation/WakeAcknowledgementPlayer.swift)).
-   - **Single-Owner CoreAudio Topology** ([`VoiceService.swift`](Services/VoiceService.swift), [`VoiceActivationEngine.swift`](OmniDesk/VoiceActivation/VoiceActivationEngine.swift)): Eliminates `VoiceProcessingIO` (`560541551`) faults via `os_unfair_lock`-guarded `TapBridge`, stopped-engine AEC toggling (`TTSVoiceConfig`), hardware sample-rate decimation, and wall-clock silence detection.
-   - **Speech Recognition & Finalization**: Uses Apple's `SFSpeechRecognizer` (`stopRecordingAndFinalize()` awaiting `isFinal` up to 600ms) behind `SpeechRecognitionEngineProtocol`, alongside [`WhisperKitEngine.swift`](OmniDesk/VoiceActivation/WhisperKitEngine.swift) / [`WhisperKitConfig.swift`](OmniDesk/VoiceActivation/WhisperKitConfig.swift) readiness fallback and [`TTSVoiceConfig.swift`](OmniDesk/VoiceActivation/TTSVoiceConfig.swift).
+2. **Multi-Turn Tool-Calling Agent (`AgentOrchestrator`)**:
+   - **Bounded ReAct Loop** ([`AgentOrchestrator.swift`](OmniDesk/Agent/AgentOrchestrator.swift), [`AgentModels.swift`](OmniDesk/Agent/AgentModels.swift)): Serializes every registered `Connector` tool schema (`ToolDefinition.toGroqToolDictionary()`) into OpenAI/Groq `tools` payloads, executes multi-step chains (up to `5` steps) with rolling conversation history (`16` messages / `300s` idle TTL), wraps external outputs inside `<tool_result>` / `<untrusted_content>` tags against prompt injection, and falls back gracefully when offline.
+   - **Resilient Groq Model Routing** ([`AIService.swift`](Services/AIService.swift)): `GroqToolTransport` runs `qwen/qwen3.8-27b` primary with automatic HTTP `400`/`404`/`429` rotation across `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, and `llama-3.1-8b-instant` (+ retry-after backoff and `<think>` tag stripping), while preserving single-turn `parseIntent(from:)` and offline `TodoTask` capture.
 
-3. **Low-Latency AI Intent Classification**:
-   - **Groq Cloud Inference** ([`AIService.swift`](Services/AIService.swift)): Structured JSON `AIResponse` parsing with automatic HTTP `400`/`404` fallback to `llama-3.1-8b-instant`.
-   - **Local Fast-Paths & Offline Resilience** ([`MainViewModel.swift`](ViewModels/MainViewModel.swift)): Immediate local command handling, `UserDefaults` persistence for `TodoTask` items, and zero-discard fallback when offline.
+3. **Active Screen, Window & Selected-Text Context (`ScreenContextConnector`)**:
+   - **External Focus Tracking** ([`ActiveAppTracker.swift`](OmniDesk/Context/ActiveAppTracker.swift)): Tracks the last non-OmniDesk frontmost application via `NSWorkspace.didActivateApplicationNotification` so hovering or clicking the Dynamic Island never loses your target Xcode/Browser/Terminal/Mail window.
+   - **Tier 1 Accessibility & Browser URL Context** ([`ScreenContextConnector.swift`](OmniDesk/Context/ScreenContextConnector.swift)): Exposes `screen_get_active_context` and `screen_get_selected_text` reading focused window titles, `kAXSelectedTextAttribute` (with Chromium/Electron `AXManualAccessibility` opt-in for Chrome, VS Code, Slack, Arc, Brave), and active browser URLs (`Safari`, `Chrome`, `Arc`, `Brave`).
+   - **Tier 2 On-Demand Vision OCR**: Exposes `screen_ocr_active_window` via macOS 14+ `ScreenCaptureKit` (`SCScreenshotManager.captureImage`) and off-main-thread Apple `Vision` (`VNRecognizeTextRequest`), capped at `2500` chars with zero continuous background recording.
 
-4. **Desktop Connectors, MCP & Zero-Trust Safety Gate**:
-   - **Action Routing & Connectors** ([`ActionHandler.swift`](ActionRouters/ActionHandler.swift), [`ConnectorProtocol.swift`](ActionRouters/ConnectorProtocol.swift)):
-     - [`CalendarService.swift`](Services/CalendarService.swift) (`EventKit` scheduling & conflict checks)
-     - [`MailConnector.swift`](Services/MailConnector.swift) (`NSAppleScript` Mail automation)
-     - [`ObsidianConnector.swift`](Services/ObsidianConnector.swift) (Security-Scoped Bookmarks vault access)
-     - [`AppControlConnector.swift`](Services/AppControlConnector.swift) (`NSWorkspace` app control)
-     - [`GmailService.swift`](Services/GmailService.swift) (Google OAuth / Gmail integration)
-     - [`MCPBridge.swift`](Services/MCP/MCPBridge.swift) (JSON-RPC 2.0 Model Context Protocol bridge)
-   - **Zero-Trust Safety & Auditing** ([`SafetyPolicyGate.swift`](Services/Safety/SafetyPolicyGate.swift), [`AuditLogger.swift`](Services/Safety/AuditLogger.swift), [`ActionConfirmationModalView.swift`](Views/ActionConfirmationModalView.swift)): Suspends outbound/destructive operations for explicit UI or hands-free voice confirmation and logs actions.
+4. **Wake Word, Audio Stability & Speech-to-Text**:
+   - **Custom Wake Word (`"Nexus"` / `"Hey Nexus"`)** ([`KeywordsConfig.swift`](OmniDesk/VoiceActivation/KeywordsConfig.swift), [`WakeWordDetector.swift`](OmniDesk/VoiceActivation/WakeWordDetector.swift), [`AudioRingBuffer.swift`](OmniDesk/VoiceActivation/AudioRingBuffer.swift)): Continuous in-memory ring buffering and instant audio acknowledgement ([`WakeAcknowledgementPlayer.swift`](OmniDesk/VoiceActivation/WakeAcknowledgementPlayer.swift)).
+   - **Single-Owner CoreAudio Topology** ([`VoiceService.swift`](Services/VoiceService.swift), [`VoiceActivationEngine.swift`](OmniDesk/VoiceActivation/VoiceActivationEngine.swift)): Eliminates `VoiceProcessingIO` (`560541551`) faults via `os_unfair_lock`-guarded `TapBridge`, stopped-engine AEC toggling (`TTSVoiceConfig`), hardware decimation, wall-clock silence detection, and `SFSpeechRecognizer` `stopRecordingAndFinalize()` (plus [`WhisperKitEngine.swift`](OmniDesk/VoiceActivation/WhisperKitEngine.swift) / [`WhisperKitConfig.swift`](OmniDesk/VoiceActivation/WhisperKitConfig.swift)).
 
-5. **Adaptive Theming & System Utilities**:
-   - [`DesignTokens.swift`](Utilities/DesignTokens.swift): `AppTheme` (`System`, `Dark`, `Light`), `DynamicIslandPalette`, `VisualEffectBlur` (`NSVisualEffectView`), vibrant-safe `Color.adaptive`, and `ThemeManager.targetNSAppearance` sync across all windows and panels.
-   - [`GlobalHotKeyManager.swift`](Utilities/GlobalHotKeyManager.swift) (`⌘⌥O`), [`LoginItemManager.swift`](Utilities/LoginItemManager.swift), and [`Permissions.swift`](Utilities/Permissions.swift).
+5. **Desktop Connectors, MCP & Zero-Trust Safety Gate**:
+   - **Registered Connectors** ([`ActionHandler.swift`](ActionRouters/ActionHandler.swift), [`ConnectorProtocol.swift`](ActionRouters/ConnectorProtocol.swift)):
+     - [`TaskConnector.swift`](OmniDesk/Agent/TaskConnector.swift) (`tasks_list`, `tasks_create`, `tasks_complete`, `tasks_clear_all`)
+     - [`ScreenContextConnector.swift`](OmniDesk/Context/ScreenContextConnector.swift) (`screen_get_active_context`, `screen_get_selected_text`, `screen_ocr_active_window`)
+     - [`CalendarService.swift`](Services/CalendarService.swift) (`EventKit` events, free/busy slots, reminders)
+     - [`MailConnector.swift`](Services/MailConnector.swift) (`NSAppleScript` Mail search, read, draft, send)
+     - [`ObsidianConnector.swift`](Services/ObsidianConnector.swift) (Security-Scoped Bookmarks Markdown vault access)
+     - [`AppControlConnector.swift`](Services/AppControlConnector.swift) (`NSWorkspace` & `AXUIElement` UI inspection/actions)
+     - [`MCPBridge.swift`](Services/MCP/MCPBridge.swift) (JSON-RPC 2.0 Model Context Protocol bridge exposing all tools)
+   - **Zero-Trust Safety & Auditing** ([`SafetyPolicyGate.swift`](Services/Safety/SafetyPolicyGate.swift), [`AuditLogger.swift`](Services/Safety/AuditLogger.swift), [`ActionConfirmationModalView.swift`](Views/ActionConfirmationModalView.swift)): Suspends reversible/destructive operations for UI or hands-free voice approval, propagates user-edited arguments (`evaluatePolicyWithDecision`), and writes SHA-256 hashed records to `audit.jsonl`.
+
+6. **Adaptive Theming & System Utilities**:
+   - [`DesignTokens.swift`](Utilities/DesignTokens.swift): `AppTheme` (`System`, `Dark`, `Light`), `DynamicIslandPalette`, `VisualEffectBlur`, vibrant-safe `Color.adaptive`, and `ThemeManager.targetNSAppearance` sync.
+   - [`GlobalHotKeyManager.swift`](Utilities/GlobalHotKeyManager.swift) (`⌥Space`, `⌘⌥O`, `⌥⇧M`) & [`LoginItemManager.swift`](Utilities/LoginItemManager.swift).
 
 ---
 
@@ -45,25 +50,26 @@
 
 ```mermaid
 flowchart TD
-    User([🗣️ User Voice / ⌘⌥O / Hover]) -->|Wake Word 'Nexus' or Hotkey| VAE[VoiceActivationEngine\nAudioRingBuffer + WakeWordDetector]
-    VAE -->|Single-Owner Tap| VS[VoiceService\nAVAudioEngine + SFSpeechRecognizer / WhisperKit]
-    VS -->|Finalized Transcript & RMS| DI[DynamicIslandContainerView\nDynamicIslandNotchShape + DashboardView]
-    DI -->|Dispatch Command| MVM[MainViewModel\nObservableObject]
+    User([🗣️ Voice / ⌘⌥O / Hover Notch]) -->|Wake Word 'Nexus' or Hotkey| VAE[VoiceActivationEngine\nAudioRingBuffer + WakeWordDetector]
+    VAE -->|Single-Owner Tap| VS[VoiceService\nAVAudioEngine + SFSpeechRecognizer]
+    AAT[ActiveAppTracker\nLast External App] --> MVM[MainViewModel\nReply + Tool Trace + Tasks]
+    VS -->|Transcript & RMS| DI[DynamicIslandContainerView\nContext/OCR Chips + DashboardView]
+    DI -->|Prompt + Optional Screen Context| MVM
 
-    subgraph AI Pipeline [Groq Cloud Inference]
-        MVM -->|JSON Schema Prompt| AIS[AIService\nllama-3.1-8b-instant]
-        AIS -->|AIResponse| MVM
+    subgraph Agent Pipeline [Multi-Turn Orchestrator]
+        MVM -->|Sanitized <untrusted_content>| AO[AgentOrchestrator\n5-Step Bounded Loop]
+        AO <-->|tools + tool_calls| AIS[GroqToolTransport\nqwen3.8-27b / gpt-oss Rotation]
     end
 
     subgraph Safety & Connectors [Zero-Trust Execution]
-        MVM -->|Save Task| UD[(UserDefaults\nCodable TodoTask)]
-        MVM -->|Execute Intent| SPG[SafetyPolicyGate\nConfirmation & AuditLogger]
-        SPG -->|Approved| AH[ActionHandler]
+        AO -->|Dispatch Tool| SPG[SafetyPolicyGate\nEdited Args + Voice Approval + AuditLogger]
+        SPG -->|Approved| AH[ActionHandler & MCPBridge]
+        AH --> TC[TaskConnector / Local Tasks]
+        AH --> SC[ScreenContextConnector / AX + Vision OCR]
         AH --> CS[CalendarService / EventKit]
         AH --> MC[MailConnector / AppleScript]
         AH --> OC[ObsidianConnector / Bookmarks]
         AH --> AC[AppControlConnector / NSWorkspace]
-        AH --> MCP[MCPBridge / JSON-RPC 2.0]
     end
 ```
 
@@ -74,20 +80,30 @@ flowchart TD
 ### 1. Application Entry, Controllers & State Management
 | File | Status | Description |
 | :--- | :---: | :--- |
-| [`App/OmniDeskApp.swift`](App/OmniDeskApp.swift) | **Active** | App entrypoint (`@main`), menu bar/island lifecycle, and clean `DynamicIslandPanelController.shared.stop()` termination cleanup. |
-| [`Controllers/DynamicIslandPanelController.swift`](Controllers/DynamicIslandPanelController.swift) | **Active** | Notch/top-bezel `NSPanel` controller, `InteractiveIslandHostingView` (`NSTrackingArea`, `acceptsFirstMouse`), hover monitors, and `.collapsed` / `.hover` / `.pinned` sizing. |
-| [`Controllers/MenuBarExtraController.swift`](Controllers/MenuBarExtraController.swift) | **Active** | macOS menu bar item, status controls, wake-word display, and session whitelist reset. |
+| [`App/OmniDeskApp.swift`](App/OmniDeskApp.swift) | **Active** | App entrypoint (`@main`), menu bar/island/hotkey startup, and termination cleanup. |
+| [`Controllers/DynamicIslandPanelController.swift`](Controllers/DynamicIslandPanelController.swift) | **Active** | Flush notch `NSPanel` controller (`183×32pt` on M3 notch; hover monitors; `.collapsed` / `.hover` / `.pinned` sizing; dynamic height bounds). |
+| [`Controllers/MenuBarExtraController.swift`](Controllers/MenuBarExtraController.swift) | **Active** | macOS menu bar item, wake-word display, and session whitelist reset. |
 | [`OmniDesk/Controllers/DashboardWindowController.swift`](OmniDesk/Controllers/DashboardWindowController.swift) | **Active** | Standalone Dashboard window controller synced with `ThemeManager.targetNSAppearance`. |
 | [`OmniDesk/Controllers/SettingsWindowController.swift`](OmniDesk/Controllers/SettingsWindowController.swift) | **Active** | Standalone resizable Settings window controller (`456×540`) preserving Dark/Light appearance. |
-| [`ViewModels/MainViewModel.swift`](ViewModels/MainViewModel.swift) | **Active** | `@MainActor` presentation state, `TodoTask` persistence, singleton callback protection, AI coordination, and `ActionHandler` dispatch. |
+| [`ViewModels/MainViewModel.swift`](ViewModels/MainViewModel.swift) | **Active** | `@MainActor` coordinator managing `TodoTask` persistence, `AgentOrchestrator` session/replies/traces, Screen Context toggles/permissions, and `SafetyPolicyGate` voice approval. |
 
-### 2. Voice Activation, Audio Pipeline & Speech
+### 2. Multi-Turn Agent & Screen Context (`OmniDesk/Agent/`, `OmniDesk/Context/`)
 | File | Status | Description |
 | :--- | :---: | :--- |
-| [`OmniDesk/VoiceActivation/VoiceActivationEngine.swift`](OmniDesk/VoiceActivation/VoiceActivationEngine.swift) | **Active** | Coordinates wake word `"Nexus"`, command recording, STT finalization, error state transitions, and hands-free confirmation. |
+| [`OmniDesk/Agent/AgentModels.swift`](OmniDesk/Agent/AgentModels.swift) | **Active** | `Sendable` conversation turns, tool calls, `AgentToolTraceStep`, `AgentExecutionResult`, and `LLMToolTransportProtocol`. |
+| [`OmniDesk/Agent/AgentOrchestrator.swift`](OmniDesk/Agent/AgentOrchestrator.swift) | **Active** | Bounded 5-step tool-calling loop, `300s` idle TTL, `<tool_result>` / `<untrusted_content>` prompt-injection escaping, and offline fallback. |
+| [`OmniDesk/Agent/TaskConnector.swift`](OmniDesk/Agent/TaskConnector.swift) | **Active** | `com.omnidesk.tasks` connector (`tasks_list`, `tasks_create`, `tasks_complete`, `tasks_clear_all`). |
+| [`OmniDesk/Context/ScreenContextModels.swift`](OmniDesk/Context/ScreenContextModels.swift) | **Active** | `ActiveAppSnapshot`, `ActiveAppContext`, and protocol abstractions (`AccessibilitySelectionProviding`, `BrowserURLProviding`, `WindowOCRProviding`). |
+| [`OmniDesk/Context/ActiveAppTracker.swift`](OmniDesk/Context/ActiveAppTracker.swift) | **Active** | Observes `NSWorkspace.didActivateApplicationNotification` while ignoring OmniDesk itself. |
+| [`OmniDesk/Context/ScreenContextConnector.swift`](OmniDesk/Context/ScreenContextConnector.swift) | **Active** | `com.omnidesk.screen` (`screen_get_active_context`, `screen_get_selected_text`, `screen_ocr_active_window` via `ScreenCaptureKit` + `Vision`). |
+
+### 3. Voice Activation, Audio Pipeline & Speech
+| File | Status | Description |
+| :--- | :---: | :--- |
+| [`OmniDesk/VoiceActivation/VoiceActivationEngine.swift`](OmniDesk/VoiceActivation/VoiceActivationEngine.swift) | **Active** | Coordinates wake word `"Nexus"`, command capture, STT finalization, error state transitions, and hands-free confirmation. |
 | [`Services/VoiceService.swift`](Services/VoiceService.swift) | **Active** | Single-owner `AVAudioEngine`, `TapBridge` (`os_unfair_lock`), CoreAudio AEC/downsampling guards, and `SFSpeechRecognizer` `stopRecordingAndFinalize()`. |
 | [`OmniDesk/VoiceActivation/WakeWordDetector.swift`](OmniDesk/VoiceActivation/WakeWordDetector.swift) | **Active** | Streaming wake-word detection engine. |
-| [`OmniDesk/VoiceActivation/KeywordsConfig.swift`](OmniDesk/VoiceActivation/KeywordsConfig.swift) | **Active** | Wake-word keyword configuration (`"Nexus"` / `"Hey Nexus"`). |
+| [`OmniDesk/VoiceActivation/KeywordsConfig.swift`](OmniDesk/VoiceActivation/KeywordsConfig.swift) | **Active** | Wake-word configuration (`"Nexus"` / `"Hey Nexus"`). |
 | [`OmniDesk/VoiceActivation/AudioRingBuffer.swift`](OmniDesk/VoiceActivation/AudioRingBuffer.swift) | **Active** | Circular in-memory audio buffer for continuous pre-wake capture. |
 | [`OmniDesk/VoiceActivation/CommandAudioAccumulator.swift`](OmniDesk/VoiceActivation/CommandAudioAccumulator.swift) | **Active** | Buffers spoken command audio frames for STT decoding. |
 | [`OmniDesk/VoiceActivation/SpeechRecognitionEngineProtocol.swift`](OmniDesk/VoiceActivation/SpeechRecognitionEngineProtocol.swift) | **Active** | Protocol abstraction for Apple STT and WhisperKit engines. |
@@ -96,49 +112,52 @@ flowchart TD
 | [`OmniDesk/VoiceActivation/WakeAcknowledgementPlayer.swift`](OmniDesk/VoiceActivation/WakeAcknowledgementPlayer.swift) | **Active** | Instant audio acknowledgement & TTS playback coordination. |
 | [`OmniDesk/VoiceActivation/TTSVoiceConfig.swift`](OmniDesk/VoiceActivation/TTSVoiceConfig.swift) | **Active** | TTS and AEC default configuration (`isEchoCancellationEnabled = false` by default). |
 
-### 3. UI Views & Design System
+### 4. UI Views & Design System
 | File | Status | Description |
 | :--- | :---: | :--- |
-| [`Views/DynamicIslandContainerView.swift`](Views/DynamicIslandContainerView.swift) | **Active** | Bezier `DynamicIslandNotchShape`, Dark HUD frosted layout, waveform/status indicators, inline command `TextField`, and circular action buttons. |
-| [`Views/DashboardView.swift`](Views/DashboardView.swift) | **Active** | Main dashboard view, status banners, shortcut legend, and `SettingsView` (`ScrollView` non-zero frame sizing). |
+| [`Views/DynamicIslandContainerView.swift`](Views/DynamicIslandContainerView.swift) | **Active** | Bezier `DynamicIslandNotchShape`, stealth collapsed notch, Dark HUD frosted layout, `contextControlsBar`, `AgentToolTraceStrip`, scrollable reply card, and circular action buttons. |
+| [`Views/DashboardView.swift`](Views/DashboardView.swift) | **Active** | Main dashboard view, `assistantResponseCard`, `SettingsView` (`ScrollView` non-zero frame sizing + `"Screen & Selection Context"` TCC toggles). |
 | [`Views/VoiceView.swift`](Views/VoiceView.swift) | **Active** | 15-bar RMS waveform visualizer, voice toggle via `VoiceActivationEngine.shared`, and error banner display. |
 | [`Views/TaskListView.swift`](Views/TaskListView.swift) | **Active** | Task feed with quick-add field, completion toggles, hover delete, and date/time chips. |
 | [`Views/ActionConfirmationModalView.swift`](Views/ActionConfirmationModalView.swift) | **Active** | Interactive zero-trust confirmation modal for `SafetyPolicyGate`. |
 | [`Utilities/DesignTokens.swift`](Utilities/DesignTokens.swift) | **Active** | `AppTheme`, `ThemeManager`, `DynamicIslandPalette`, `VisualEffectBlur`, `Color.adaptive`, and spacing/surface tokens. |
 
-### 4. Models, Services, Connectors & Safety
+### 5. Models, Services, Connectors & Safety
 | File | Status | Description |
 | :--- | :---: | :--- |
 | [`Models/Task.swift`](Models/Task.swift) | **Active** | `TodoTask` (`Identifiable`, `Equatable`, `Codable`, `Sendable`). |
-| [`Models/AIResponse.swift`](Models/AIResponse.swift) | **Active** | Structured `Codable` schema for Groq intent responses. |
-| [`Services/AIService.swift`](Services/AIService.swift) | **Active** | Groq Cloud API client with `400`/`404` model fallback (`llama-3.1-8b-instant`). |
-| [`ActionRouters/ActionHandler.swift`](ActionRouters/ActionHandler.swift) | **Active** | Routes classified intents through `SafetyPolicyGate` to desktop connectors. |
-| [`ActionRouters/ConnectorProtocol.swift`](ActionRouters/ConnectorProtocol.swift) | **Active** | Shared protocol for desktop service connectors. |
-| [`Services/CalendarService.swift`](Services/CalendarService.swift) | **Active** | Apple `EventKit` calendar read/write integration. |
-| [`Services/MailConnector.swift`](Services/MailConnector.swift) | **Active** | Apple Mail automation via sanitized `NSAppleScript`. |
+| [`Models/AIResponse.swift`](Models/AIResponse.swift) | **Active** | Structured `Codable` schema for single-turn fallback intent responses. |
+| [`Services/AIService.swift`](Services/AIService.swift) | **Active** | `GroqToolTransport` (`qwen/qwen3.8-27b` + `400`/`404`/`429` model rotation + `<think>` stripping) and `parseIntent(from:)` fallback. |
+| [`ActionRouters/ActionHandler.swift`](ActionRouters/ActionHandler.swift) | **Active** | Registers 6 connectors, converts tools to Groq schema, and dispatches through `SafetyPolicyGate`. |
+| [`ActionRouters/ConnectorProtocol.swift`](ActionRouters/ConnectorProtocol.swift) | **Active** | Unified `Connector` protocol, `ToolDefinition.toGroqToolDictionary()`, and `AnyCodableValue`. |
+| [`Services/CalendarService.swift`](Services/CalendarService.swift) | **Active** | Apple `EventKit` calendar & reminder integration. |
+| [`Services/MailConnector.swift`](Services/MailConnector.swift) | **Active** | Apple Mail automation via `nonisolated` `NSAppleScript` runner. |
 | [`Services/ObsidianConnector.swift`](Services/ObsidianConnector.swift) | **Active** | Security-scoped bookmark vault access for Obsidian notes. |
-| [`Services/AppControlConnector.swift`](Services/AppControlConnector.swift) | **Active** | App launch/focus/control via `NSWorkspace`. |
-| [`Services/GmailService.swift`](Services/GmailService.swift) | **Active** | Gmail integration service. |
-| [`Services/MCP/MCPBridge.swift`](Services/MCP/MCPBridge.swift) | **Active** | Native Swift Model Context Protocol (JSON-RPC 2.0) bridge. |
-| [`Services/Safety/SafetyPolicyGate.swift`](Services/Safety/SafetyPolicyGate.swift) | **Active** | Continuation-based confirmation gate for outbound/destructive actions. |
-| [`Services/Safety/AuditLogger.swift`](Services/Safety/AuditLogger.swift) | **Active** | Structured action audit logging. |
-| [`Utilities/GlobalHotKeyManager.swift`](Utilities/GlobalHotKeyManager.swift) | **Active** | Global `⌘⌥O` hotkey registration. |
+| [`Services/AppControlConnector.swift`](Services/AppControlConnector.swift) | **Active** | App launch/focus/termination & `AXUIElement` inspection/clicks. |
+| [`Services/MCP/MCPBridge.swift`](Services/MCP/MCPBridge.swift) | **Active** | Native Swift MCP JSON-RPC 2.0 server bridge with edited-argument policy support. |
+| [`Services/Safety/SafetyPolicyGate.swift`](Services/Safety/SafetyPolicyGate.swift) | **Active** | Continuation-based confirmation gate supporting edited arguments (`evaluatePolicyWithDecision`). |
+| [`Services/Safety/AuditLogger.swift`](Services/Safety/AuditLogger.swift) | **Active** | Append-only SHA-256 hashed action audit logging (`~/Library/Logs/OmniDesk/audit.jsonl`). |
+| [`Utilities/GlobalHotKeyManager.swift`](Utilities/GlobalHotKeyManager.swift) | **Active** | Carbon hotkeys (`⌥Space`, `⌘⌥O`, `⌥⇧M`). |
 | [`Utilities/LoginItemManager.swift`](Utilities/LoginItemManager.swift) | **Active** | Launch-at-login management. |
-| [`Utilities/Permissions.swift`](Utilities/Permissions.swift) | **Active** | macOS TCC permission helpers (Microphone, Speech, Calendar, Automation). |
+| [`Services/GmailService.swift`](Services/GmailService.swift) | **Placeholder** | Reserved stub for future Google OAuth / Gmail REST integration. |
+| [`Utilities/Permissions.swift`](Utilities/Permissions.swift) | **Placeholder** | Reserved stub for a unified TCC permissions hub (`F9`). |
 
-### 5. Tests
+### 6. Tests (`106` Passed, `0` Failed Across 7 Suites)
 | File | Status | Description |
 | :--- | :---: | :--- |
-| [`OmniDeskTests/OmniDeskTests.swift`](OmniDeskTests/OmniDeskTests.swift) | **Active** | Core model, persistence, `AIService`, `AppTheme`, and `SafetyPolicyGate` unit tests. |
-| [`OmniDeskTests/VoiceActivationTests.swift`](OmniDeskTests/VoiceActivationTests.swift) | **Active** | Wake-word detection, ring buffer, and voice activation state tests. |
-| [`OmniDeskTests/WhisperKitSTTTests.swift`](OmniDeskTests/WhisperKitSTTTests.swift) | **Active** | STT fallback (`.appleSystem`), readiness checks, and mock transcript tests. |
-| [`OmniDeskTests/LocalTTSEchoCancellationTests.swift`](OmniDeskTests/LocalTTSEchoCancellationTests.swift) | **Active** | TTS acknowledgement and echo-cancellation lock tests. |
-| [`OmniDeskTests/AudioStabilityAndLifecycleTests.swift`](OmniDeskTests/AudioStabilityAndLifecycleTests.swift) | **Active** | CoreAudio `560541551` guards, notch alignment, hover promotion, Settings frame, and theme sync tests (**92 total passing tests, 0 failures** across `OmniDeskTests`). |
+| [`OmniDeskTests/AgentOrchestratorTests.swift`](OmniDeskTests/AgentOrchestratorTests.swift) | **Active** | `8` tests: Groq schemas, `TaskConnector`, 3-step chaining, edited confirmation args across `ActionHandler` & `MCPBridge`, loop cap, sanitization, idle TTL/reset, and `<think>`/`429` parsing. |
+| [`OmniDeskTests/ScreenContextConnectorTests.swift`](OmniDeskTests/ScreenContextConnectorTests.swift) | **Active** | `6` tests: `ActiveAppTracker` self-filtering, AX selection/URL truncation, TCC denials, mock Vision OCR, `MCPBridge` discovery, `<untrusted_content>` escaping, and Tier 1/Tier 2 wiring. |
+| [`OmniDeskTests/OmniDeskTests.swift`](OmniDeskTests/OmniDeskTests.swift) | **Active** | `47` core model, persistence, `AIService`, `AppTheme`, connectors, and `SafetyPolicyGate` unit tests. |
+| [`OmniDeskTests/AudioStabilityAndLifecycleTests.swift`](OmniDeskTests/AudioStabilityAndLifecycleTests.swift) | **Active** | `12` tests: CoreAudio `560541551` guards, flush M3 notch alignment/size bounds, hover promotion, Settings frame, and theme sync. |
+| [`OmniDeskTests/VoiceActivationTests.swift`](OmniDeskTests/VoiceActivationTests.swift) | **Active** | `17` tests: wake-word detection, ring buffer, confirmation lockout, and voice activation states. |
+| [`OmniDeskTests/WhisperKitSTTTests.swift`](OmniDeskTests/WhisperKitSTTTests.swift) | **Active** | `9` tests: `.appleSystem` STT fallback, readiness checks, and mock transcript tests. |
+| [`OmniDeskTests/LocalTTSEchoCancellationTests.swift`](OmniDeskTests/LocalTTSEchoCancellationTests.swift) | **Active** | `7` tests: TTS acknowledgement and echo-cancellation lock tests. |
 | [`OmniDeskUITests/OmniDeskUITests.swift`](OmniDeskUITests/OmniDeskUITests.swift) | **Active** | UI test harness (`XCTestCase` / `XCUIApplication`). |
 | [`OmniDeskUITests/OmniDeskUITestsLaunchTests.swift`](OmniDeskUITests/OmniDeskUITestsLaunchTests.swift) | **Active** | UI launch verification tests. |
 
-### 6. Antigravity Skills & Configuration
-- **Skills**: [`.agents/skills/`](.agents/skills/) (`audio-stability-debugging`, `compact`, `eventkit-calendar`, `local-stt-whisperkit`, `local-tts-engine`, `macos-accessibility-automation`, `macos-applescript-bridge`, `macos-security-tcc`, `security-scoped-bookmarks`, `swift-mcp-engine`, `voice-task-pipeline`, `wake-word-detection`).
+### 7. Antigravity Skills, Plans & Configuration
+- **Skills**: [`.agents/skills/`](.agents/skills/) (`audio-stability-debugging`, `compact`, `eventkit-calendar`, `groq-tool-orchestration`, `local-stt-whisperkit`, `local-tts-engine`, `macos-accessibility-automation`, `macos-applescript-bridge`, `macos-screen-ocr-vision`, `macos-security-tcc`, `security-scoped-bookmarks`, `swift-mcp-engine`, `voice-task-pipeline`, `wake-word-detection`).
+- **Plans**: [`.agents/plan/`](.agents/plan/) (including `F1_AGENT_ORCHESTRATOR_PLAN.md` and `F2_SCREEN_CONTEXT_PLAN.md`).
 - **Secrets & Project**: [`Secrets.template.xcconfig`](Secrets.template.xcconfig), [`OmniDesk/Info.plist`](OmniDesk/Info.plist), [`OmniDesk/OmniDesk.entitlements`](OmniDesk/OmniDesk.entitlements), [`OmniDesk.xcodeproj/project.pbxproj`](OmniDesk.xcodeproj/project.pbxproj).
 
 ---
@@ -159,14 +178,17 @@ flowchart TD
    ```
    Set `GROQ_API_KEY = gsk_your_actual_groq_key_here` in `Secrets.xcconfig` and link it in Xcode under **Project → Info → Configurations**.
 
-2. **Build from CLI**:
+2. **Permissions (TCC)**:
+   - Prompted on demand when first used: **Microphone**, **Speech Recognition**, **Calendar / Reminders**, **Automation (Mail / Browsers)**, **Accessibility** (Settings → Privacy & Security → Accessibility for selected-text/UI control), and **Screen Recording** (only when running Vision OCR).
+
+3. **Build from CLI**:
    ```bash
    xcodebuild -project OmniDesk.xcodeproj -scheme OmniDesk -destination 'platform=macOS' build
    ```
 
-3. **Run Unit Test Suite (`92 passed, 0 failed`)**:
+4. **Run Unit Test Suite (`106 passed, 0 failed`)**:
    ```bash
-   xcodebuild test -project OmniDesk.xcodeproj -scheme OmniDesk -destination 'platform=macOS' -only-testing:OmniDeskTests
+   xcodebuild -project OmniDesk.xcodeproj -scheme OmniDesk -destination 'platform=macOS' clean test -only-testing:OmniDeskTests
    ```
 
 ---
@@ -175,22 +197,32 @@ flowchart TD
 
 | Shortcut / Trigger | Context | Action |
 | :--- | :--- | :--- |
-| **`⌘⌥O`** | Global | Toggle Dynamic Island / Voice Dictation |
+| **`⌘⌥O`** | Global | Toggle Voice Copilot Dictation |
+| **`⌥Space`** | Global | Expand / Collapse Dynamic Island Panel |
+| **`⌥⇧M`** | Global | Toggle Microphone Mute |
 | **Hover Top Notch** | Global | Pop out Dynamic Island (`120ms` in / `450ms` out) |
 | **`"Nexus"` / `"Hey Nexus"`** | Wake Word Enabled | Trigger hands-free voice command capture |
 | **`⌘D`** | Dynamic Island / App | Open Standalone Dashboard Window |
+| **`⌘K`** | Island / Dashboard | Reset Multi-Turn Chat (`New Chat`) |
 | **`⌘,`** | Anywhere | Open macOS Settings Window |
-| **`Esc`** | Expanded / Recording | Stop Recording or Collapse Dynamic Island |
-| **`↵` (Return)** | Island / Quick Add | Submit typed command or manual task |
+| **`Esc`** | Expanded / Recording / Gate | Stop Recording, Collapse Island, or Deny Confirmation |
+| **`↵` (Return)** | Island / Quick Add / Gate | Submit typed command, manual task, or Approve Confirmation |
 | **`Space`** | Dashboard (Idle) | Start Voice Dictation |
 
 ---
 
 ## 🗺️ Roadmap
 
-- [x] **Notch-Resident Dynamic Island**: Top-bezel/notch anchoring with smooth Bezier silhouette and hover pop-out.
+- [x] **Notch-Resident Dynamic Island**: Flush MacBook notch anchoring with smooth Bezier silhouette and hover pop-out.
 - [x] **Voice Activation (Wake Word `"Nexus"`)**: Continuous ring-buffered wake-word detection and audio acknowledgement.
-- [x] **Desktop Connectors & MCP**: `EventKit` Calendar, Apple Mail (`NSAppleScript`), Obsidian Bookmarks, `NSWorkspace` App Control, and `MCPBridge` (JSON-RPC 2.0).
-- [x] **Zero-Trust Safety Gate**: Continuation-based confirmation modal & hands-free voice confirmation with `AuditLogger`.
-- [x] **Menu Bar Daemon Mode**: Persistent menu bar extra with global `⌘⌥O` hotkey.
-- [ ] **Local WhisperKit Model Bundling**: Bundle quantized Core ML / ANE Whisper weights for 100% offline multilingual decoding without requiring Apple STT fallback.
+- [x] **Desktop Connectors & MCP**: `EventKit` Calendar, Apple Mail (`NSAppleScript`), Obsidian Bookmarks, `NSWorkspace` App Control, `TaskConnector`, and `MCPBridge` (JSON-RPC 2.0).
+- [x] **Zero-Trust Safety Gate**: Continuation-based confirmation modal, argument editing, hands-free voice confirmation, and SHA-256 `AuditLogger`.
+- [x] **F1 — Multi-Turn Tool-Calling `AgentOrchestrator`**: Bounded 5-step tool chaining, Groq model rotation (`400`/`404`/`429`), conversation memory, and Island/Dashboard trace UI.
+- [x] **F2 — Active Screen, Window & Selected-Text Context**: `ActiveAppTracker`, Accessibility selection (`AXManualAccessibility`), browser URLs, and on-demand `ScreenCaptureKit` + `Vision` OCR.
+- [ ] **F3 — Cursor-Anywhere AI Dictation & Inline Rewrite** (`TextInjectionConnector`)
+- [ ] **F4 — Notch Live Activities, Media Controls & Fullscreen Auto-Hide**
+- [ ] **F5 — macOS System Controls & Accessibility Window Tiling**
+- [ ] **F6 — Smart Clipboard History & Optional Notch File Shelf**
+- [ ] **F7 — Apple Shortcuts CLI & Finder File Automation**
+- [ ] **F8 — 100% Local AI Mode (`Ollama` + Bundled `WhisperKit` Weights)**
+- [ ] **F9 — Bot-Free Local Meeting Notes & Unified Permissions/Gmail Completion**
