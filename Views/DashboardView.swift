@@ -264,7 +264,6 @@ struct DashboardView: View {
                 .frame(width: 28, height: 28)
                 .background(accent.opacity(0.14))
                 .clipShape(Circle())
-                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && timer.state == .running)
                 .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 2) {
@@ -374,7 +373,6 @@ struct DashboardView: View {
                 .frame(width: 28, height: 28)
                 .background((isPlaying ? Color.omniEmerald : Color.omniTextMuted).opacity(0.14))
                 .clipShape(Circle())
-                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && isPlaying)
                 .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 2) {

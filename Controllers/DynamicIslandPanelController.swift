@@ -523,22 +523,56 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     
     // MARK: - Global & Local Hover Pop-Out Logic
     
+    private var lastPointerEvalTime: CFTimeInterval = 0
+    
     private func installMouseMonitors() {
         if globalMouseMonitor == nil {
             globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.evaluatePointerLocation(NSEvent.mouseLocation)
-                }
+                self?.handleMonitoredPointerEvent()
             }
         }
         if localMouseMonitor == nil {
             localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-                Task { @MainActor [weak self] in
-                    self?.evaluatePointerLocation(NSEvent.mouseLocation)
-                }
+                self?.handleMonitoredPointerEvent()
                 return event
             }
         }
+    }
+    
+    private nonisolated func handleMonitoredPointerEvent() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.evaluatePointerLocationIfRelevant()
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.evaluatePointerLocationIfRelevant()
+            }
+        }
+    }
+    
+    private func evaluatePointerLocationIfRelevant() {
+        guard let panel = panel else { return }
+        if !isExpanded && (isHiddenForFullscreen || (isFullscreenSpaceActive && fullscreenBehavior != .alwaysShow)) {
+            return
+        }
+        let location = NSEvent.mouseLocation
+        if !isExpanded && !isCursorInsideNotch {
+            let frame = panel.frame
+            if location.y < frame.minY - 24 || location.x < frame.minX - 28 || location.x > frame.maxX + 28 {
+                return
+            }
+        }
+        if isExpanded && isCursorInsideNotch {
+            let now = CFAbsoluteTimeGetCurrent()
+            if (now - lastPointerEvalTime) < 0.04 {
+                return
+            }
+            lastPointerEvalTime = now
+        } else {
+            lastPointerEvalTime = CFAbsoluteTimeGetCurrent()
+        }
+        evaluatePointerLocation(location)
     }
     
     private func handleTrackingHover(inside: Bool) {

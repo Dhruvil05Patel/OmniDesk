@@ -125,7 +125,7 @@ private enum LiveActivitySourceKind: String, CaseIterable, Identifiable {
     }
 }
 
-/// Compact equalizer indicator responsive to active media playback state.
+/// Compact equalizer indicator responsive to active media playback state without continuous GPU redraws.
 private struct LiveActivityEqualizerBars: View {
     let isPlaying: Bool
     var barCount: Int = 3
@@ -135,7 +135,6 @@ private struct LiveActivityEqualizerBars: View {
     var activeColor: Color = .omniEmerald
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse: Bool = false
 
     var body: some View {
         HStack(alignment: .center, spacing: spacing) {
@@ -143,39 +142,22 @@ private struct LiveActivityEqualizerBars: View {
                 RoundedRectangle(cornerRadius: barWidth / 2)
                     .fill(isPlaying ? activeColor : DynamicIslandPalette.textMuted)
                     .frame(width: barWidth, height: barHeight(for: index))
-                    .animation(
-                        (!reduceMotion && isPlaying)
-                            ? .easeInOut(duration: 0.42 + Double(index) * 0.11).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.14),
-                        value: pulse
-                    )
             }
         }
         .frame(height: maxHeight)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82),
+            value: isPlaying
+        )
         .accessibilityHidden(true)
-        .onAppear {
-            pulse = !reduceMotion && isPlaying
-        }
-        .onChange(of: isPlaying) { _, newValue in
-            pulse = !reduceMotion && newValue
-        }
-        .onChange(of: reduceMotion) { _, reduced in
-            pulse = !reduced && isPlaying
-        }
     }
 
     private func barHeight(for index: Int) -> CGFloat {
         guard isPlaying else {
             return max(3, maxHeight * 0.32)
         }
-        if reduceMotion {
-            let staticRatios: [CGFloat] = [0.85, 0.55, 0.78, 0.62]
-            return max(3, maxHeight * staticRatios[index % staticRatios.count])
-        }
-        let highRatios: [CGFloat] = [0.95, 0.55, 0.85, 0.65]
-        let lowRatios: [CGFloat] = [0.42, 0.90, 0.38, 0.82]
-        let ratio = pulse ? highRatios[index % highRatios.count] : lowRatios[index % lowRatios.count]
-        return max(3, maxHeight * ratio)
+        let activeRatios: [CGFloat] = [0.92, 0.56, 0.84, 0.64]
+        return max(3, maxHeight * activeRatios[index % activeRatios.count])
     }
 }
 
@@ -896,7 +878,7 @@ public struct DynamicIslandContainerView: View {
                     .symbolRenderingMode(.hierarchical)
                     .foregroundColor(Color.omniAccent)
                     .font(.system(size: 13, weight: .bold))
-                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && (viewModel.status == .processing || isVoiceRecording))
+                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && viewModel.status == .processing)
                     .accessibilityHidden(true)
                 
                 Text(controller.hasNotch ? "OmniDesk" : "OmniDesk Assistant")
@@ -1840,7 +1822,6 @@ public struct DynamicIslandContainerView: View {
                 .frame(width: 26, height: 26)
                 .background(accent.opacity(0.16))
                 .clipShape(Circle())
-                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && timer.state == .running)
                 .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 1) {
@@ -2095,7 +2076,6 @@ public struct DynamicIslandContainerView: View {
                 .frame(width: 26, height: 26)
                 .background((isNow ? Color.omniEmerald : Color.omniAmber).opacity(0.16))
                 .clipShape(Circle())
-                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && isNow)
                 .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 1) {
