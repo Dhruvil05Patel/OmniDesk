@@ -84,6 +84,76 @@ struct DynamicIslandNotchShape: Shape, InsettableShape {
     }
 }
 
+/// Active Live Activity tab selector for the expanded Dynamic Island strip.
+private enum LiveActivitySourceKind: String, CaseIterable, Identifiable {
+    case timer
+    case media
+    case meeting
+
+    var id: String { rawValue }
+
+    var tabTitle: String {
+        switch self {
+        case .timer: return "Timer"
+        case .media: return "Media"
+        case .meeting: return "Next Up"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .timer: return "timer"
+        case .media: return "music.note"
+        case .meeting: return "calendar.badge.clock"
+        }
+    }
+}
+
+/// Compact equalizer indicator responsive to active media playback state.
+private struct LiveActivityEqualizerBars: View {
+    let isPlaying: Bool
+    var barCount: Int = 3
+    var barWidth: CGFloat = 2
+    var maxHeight: CGFloat = 11
+    var spacing: CGFloat = 1.5
+    var activeColor: Color = .omniEmerald
+
+    @State private var pulse: Bool = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: spacing) {
+            ForEach(0..<barCount, id: \.self) { index in
+                RoundedRectangle(cornerRadius: barWidth / 2)
+                    .fill(isPlaying ? activeColor : DynamicIslandPalette.textMuted)
+                    .frame(width: barWidth, height: barHeight(for: index))
+                    .animation(
+                        isPlaying
+                            ? .easeInOut(duration: 0.42 + Double(index) * 0.11).repeatForever(autoreverses: true)
+                            : .easeOut(duration: 0.18),
+                        value: pulse
+                    )
+            }
+        }
+        .frame(height: maxHeight)
+        .onAppear {
+            pulse = isPlaying
+        }
+        .onChange(of: isPlaying) { _, newValue in
+            pulse = newValue
+        }
+    }
+
+    private func barHeight(for index: Int) -> CGFloat {
+        guard isPlaying else {
+            return max(3, maxHeight * 0.32)
+        }
+        let highRatios: [CGFloat] = [0.95, 0.55, 0.85, 0.65]
+        let lowRatios: [CGFloat] = [0.42, 0.90, 0.38, 0.82]
+        let ratio = pulse ? highRatios[index % highRatios.count] : lowRatios[index % lowRatios.count]
+        return max(3, maxHeight * ratio)
+    }
+}
+
 /// Primary resident SwiftUI container rendering the Dynamic Island panel anchored to the notch.
 public struct DynamicIslandContainerView: View {
     @ObservedObject var controller: DynamicIslandPanelController
@@ -91,12 +161,16 @@ public struct DynamicIslandContainerView: View {
     @ObservedObject var activationEngine: VoiceActivationEngine = .shared
     @ObservedObject private var viewModel: MainViewModel = .shared
     @ObservedObject private var voiceService: VoiceService = .shared
+    @ObservedObject private var timerManager: FocusTimerManager = .shared
+    @ObservedObject private var mediaMonitor: MediaPlaybackMonitor = .shared
+    @ObservedObject private var calendarMonitor: CalendarCountdownMonitor = .shared
     
     @State private var textInput: String = ""
     @State private var isEditingArguments: Bool = false
     @State private var editedArgumentsText: String = ""
     @State private var isHovered: Bool = false
     @State private var measuredReplyHeight: CGFloat = 0
+    @State private var preferredLiveActivitySource: LiveActivitySourceKind?
     @FocusState private var isCommandFieldFocused: Bool
     
     public init(controller: DynamicIslandPanelController) {
@@ -154,6 +228,11 @@ public struct DynamicIslandContainerView: View {
                 measuredReplyHeight = 0
             }
         }
+        .onChange(of: timerManager.activeTimer?.id) { _, newTimerId in
+            if newTimerId != nil {
+                preferredLiveActivitySource = .timer
+            }
+        }
         .onAppear {
             setupVoiceBinding()
         }
@@ -167,6 +246,70 @@ public struct DynamicIslandContainerView: View {
         max(voiceService.audioLevel, activationEngine.audioLevel)
     }
     
+    // MARK: - Live Activity State Helpers
+    
+    private var activeTimer: FocusTimerSnapshot? {
+        viewModel.enableNotchLiveActivities ? timerManager.activeTimer : nil
+    }
+    
+    private var activeMedia: NowPlayingSnapshot? {
+        guard viewModel.enableNotchLiveActivities,
+              let snapshot = mediaMonitor.nowPlaying,
+              snapshot.isActive else {
+            return nil
+        }
+        return snapshot
+    }
+    
+    private var activeMeeting: UpcomingMeetingSnapshot? {
+        guard viewModel.enableNotchLiveActivities, viewModel.calendarLeadMinutes > 0 else {
+            return nil
+        }
+        return calendarMonitor.nextMeeting
+    }
+    
+    private var shouldShowLiveActivityStrip: Bool {
+        viewModel.enableNotchLiveActivities
+            && (timerManager.activeTimer != nil
+                || mediaMonitor.nowPlaying?.isActive == true
+                || calendarMonitor.nextMeeting != nil)
+    }
+    
+    private var availableLiveActivitySources: [LiveActivitySourceKind] {
+        var sources: [LiveActivitySourceKind] = []
+        if timerManager.activeTimer != nil {
+            sources.append(.timer)
+        }
+        if mediaMonitor.nowPlaying?.isActive == true {
+            sources.append(.media)
+        }
+        if calendarMonitor.nextMeeting != nil {
+            sources.append(.meeting)
+        }
+        return sources
+    }
+    
+    private var resolvedLiveActivitySource: LiveActivitySourceKind? {
+        let sources = availableLiveActivitySources
+        if let preferred = preferredLiveActivitySource, sources.contains(preferred) {
+            return preferred
+        }
+        return sources.first
+    }
+    
+    private func timerAccentColor(_ timer: FocusTimerSnapshot) -> Color {
+        switch timer.state {
+        case .running: return Color.omniAccent
+        case .paused: return Color.omniAmber
+        case .completed: return Color.omniEmerald
+        }
+    }
+    
+    private func meetingCountdownLabel(_ meeting: UpcomingMeetingSnapshot) -> String {
+        let cached = calendarMonitor.countdownBadgeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cached.isEmpty ? meeting.countdownLabel() : cached
+    }
+    
     // MARK: - Collapsed Notch Pill View
     
     private var collapsedPillView: some View {
@@ -177,14 +320,18 @@ public struct DynamicIslandContainerView: View {
         }()
         return ZStack {
             if controller.hasNotch {
-                // Hidden stealth cutout matching physical notch bounds until hovered or active
-                notchShape
-                    .fill(Color.black)
-                    .overlay(
-                        notchShape
-                            .inset(by: 0.5)
-                            .stroke(Color.white.opacity(strokeOpacity), lineWidth: 1)
-                    )
+                if controller.collapsedWingWidth > 0 {
+                    collapsedNotchWingsView(notchShape: notchShape, strokeOpacity: strokeOpacity)
+                } else {
+                    // Hidden stealth cutout matching physical notch bounds until hovered or active
+                    notchShape
+                        .fill(Color.black)
+                        .overlay(
+                            notchShape
+                                .inset(by: 0.5)
+                                .stroke(DynamicIslandPalette.textPrimary.opacity(strokeOpacity), lineWidth: 1)
+                        )
+                }
             } else {
                 HStack(spacing: 4) {
                     collapsedStatusGlyph
@@ -193,6 +340,25 @@ public struct DynamicIslandContainerView: View {
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
                         .lineLimit(1)
+                    
+                    if controller.collapsedWingWidth > 0, let liveCue = collapsedNonNotchLiveCue {
+                        HStack(spacing: 3) {
+                            Image(systemName: liveCue.iconName)
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundColor(liveCue.color)
+                            
+                            Text(liveCue.text)
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(DynamicIslandPalette.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(DynamicIslandPalette.controlFill)
+                        .clipShape(Capsule())
+                    }
                     
                     Spacer(minLength: 4)
                     
@@ -208,7 +374,7 @@ public struct DynamicIslandContainerView: View {
                         .overlay(
                             notchShape
                                 .inset(by: 0.5)
-                                .stroke(Color.white.opacity(strokeOpacity), lineWidth: 1)
+                                .stroke(DynamicIslandPalette.textPrimary.opacity(strokeOpacity), lineWidth: 1)
                         )
                         .shadow(color: Color.black.opacity(0.4), radius: 2, y: 1)
                 )
@@ -222,6 +388,230 @@ public struct DynamicIslandContainerView: View {
         .onHover { hovering in
             isHovered = hovering
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("OmniDesk Dynamic Island")
+        .accessibilityValue(collapsedAccessibilityValue)
+        .accessibilityHint("Click or hover to expand OmniDesk assistant and live activity controls")
+        .accessibilityAddTraits(.isButton)
+    }
+    
+    private func collapsedNotchWingsView(notchShape: DynamicIslandNotchShape, strokeOpacity: Double) -> some View {
+        let centerNotchWidth = max(150, controller.activeNotchRect.width)
+        return HStack(spacing: 0) {
+            collapsedLeftWingContent
+                .padding(.leading, 8)
+                .padding(.trailing, 4)
+                .frame(width: controller.collapsedWingWidth)
+                .frame(maxHeight: .infinity)
+            
+            Color.black
+                .frame(width: centerNotchWidth)
+                .frame(maxHeight: .infinity)
+            
+            collapsedRightWingContent
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .frame(width: controller.collapsedWingWidth)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(notchShape.fill(Color.black))
+        .clipShape(notchShape)
+        .overlay(
+            notchShape
+                .inset(by: 0.5)
+                .stroke(DynamicIslandPalette.textPrimary.opacity(max(strokeOpacity, 0.16)), lineWidth: 1)
+        )
+    }
+    
+    @ViewBuilder
+    private var collapsedLeftWingContent: some View {
+        if let timer = activeTimer {
+            HStack(spacing: 4) {
+                Image(systemName: timer.state == .completed ? "checkmark.circle.fill" : "timer")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(timerAccentColor(timer))
+                
+                Text(timer.state == .completed ? "Done" : timer.formattedRemaining)
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let meeting = activeMeeting {
+            HStack(spacing: 4) {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Color.omniAmber)
+                
+                Text(meetingCountdownLabel(meeting))
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let media = activeMedia {
+            HStack(spacing: 4) {
+                Image(systemName: media.isGenericSystemAudio ? "waveform" : "music.note")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(media.playbackState == .playing ? Color.omniEmerald : DynamicIslandPalette.textSecondary)
+                
+                Text(media.isGenericSystemAudio ? media.playerName : media.title)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            collapsedStatusGlyph
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    
+    @ViewBuilder
+    private var collapsedRightWingContent: some View {
+        if let media = activeMedia {
+            if media.playbackState == .playing {
+                HStack(spacing: 4) {
+                    if activeTimer != nil || activeMeeting != nil {
+                        Image(systemName: media.isGenericSystemAudio ? "waveform" : "music.note")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(Color.omniEmerald)
+                    }
+                    LiveActivityEqualizerBars(
+                        isPlaying: true,
+                        barCount: 3,
+                        barWidth: 2,
+                        maxHeight: 11,
+                        spacing: 1.5,
+                        activeColor: Color.omniEmerald
+                    )
+                    if activeTimer == nil && activeMeeting == nil {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundColor(Color.omniEmerald)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(Color.omniAmber)
+                    Text("Paused")
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        } else if let timer = activeTimer, let meeting = activeMeeting {
+            HStack(spacing: 3.5) {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(Color.omniAmber)
+                
+                Text(meetingCountdownLabel(meeting))
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityLabel("\(timer.label) active, meeting \(meetingCountdownLabel(meeting))")
+        } else if let timer = activeTimer {
+            HStack(spacing: 4) {
+                ZStack {
+                    Circle()
+                        .stroke(DynamicIslandPalette.controlFill, lineWidth: 2)
+                    Circle()
+                        .trim(from: 0, to: timer.state == .completed ? 1.0 : max(0.06, timer.progress))
+                        .stroke(
+                            timerAccentColor(timer),
+                            style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                    if timer.state == .paused {
+                        Image(systemName: "pause.fill")
+                            .font(.system(size: 5.5, weight: .bold))
+                            .foregroundColor(Color.omniAmber)
+                    } else if timer.state == .completed {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 5.5, weight: .bold))
+                            .foregroundColor(Color.omniEmerald)
+                    } else {
+                        Circle()
+                            .fill(Color.omniAccent)
+                            .frame(width: 3.5, height: 3.5)
+                    }
+                }
+                .frame(width: 13, height: 13)
+                
+                Text(timer.state == .paused ? "Paused" : (timer.state == .completed ? "Done" : timer.label))
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundColor(DynamicIslandPalette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else if let meeting = activeMeeting {
+            HStack(spacing: 3.5) {
+                Image(systemName: meeting.meetingURL != nil ? "video.fill" : "calendar")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(meeting.meetingURL != nil ? Color.omniEmerald : Color.omniAmber)
+                
+                Text(meeting.title)
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundColor(DynamicIslandPalette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else {
+            Circle()
+                .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
+                .frame(width: 5.5, height: 5.5)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+    
+    private var collapsedNonNotchLiveCue: (iconName: String, text: String, color: Color)? {
+        if let timer = activeTimer {
+            let text = timer.state == .completed ? "Done" : timer.formattedRemaining
+            return (timer.state == .completed ? "checkmark.circle.fill" : "timer", text, timerAccentColor(timer))
+        }
+        if let meeting = activeMeeting {
+            return ("calendar.badge.clock", meetingCountdownLabel(meeting), Color.omniAmber)
+        }
+        if let media = activeMedia {
+            let label = media.isGenericSystemAudio ? media.playerName : media.title
+            let icon = media.playbackState == .playing ? (media.isGenericSystemAudio ? "waveform" : "music.note") : "pause.fill"
+            let color = media.playbackState == .playing ? Color.omniEmerald : Color.omniAmber
+            return (icon, label, color)
+        }
+        return nil
+    }
+    
+    private var collapsedAccessibilityValue: String {
+        var parts = [collapsedCompactText]
+        if let timer = activeTimer {
+            parts.append("\(timer.label) \(timer.state == .completed ? "completed" : "\(timer.formattedRemaining) remaining")")
+        }
+        if let media = activeMedia {
+            let stateWord = media.playbackState == .playing ? "Playing" : "Paused"
+            parts.append("\(stateWord) \(media.title)")
+        }
+        if let meeting = activeMeeting {
+            parts.append("\(meeting.title) \(meetingCountdownLabel(meeting))")
+        }
+        return parts.joined(separator: ", ")
     }
     
     private var isCursorDictating: Bool {
@@ -681,8 +1071,13 @@ public struct DynamicIslandContainerView: View {
                 }
             }
             
-            // Context & One-Shot OCR Controls
+            // Context, One-Shot OCR, Dictation & Quick Focus Controls
             contextControlsBar
+            
+            // Live Activity Strip (Focus Timer / Media / Next Up)
+            if shouldShowLiveActivityStrip {
+                liveActivityStrip
+            }
             
             // Text Command Input Field
             HStack(spacing: 8) {
@@ -787,7 +1182,8 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var maxReplyScrollHeight: CGFloat {
-        min(135, max(64, controller.maxExpandedContentHeight - 320))
+        let baselineDeduction: CGFloat = shouldShowLiveActivityStrip ? 372 : 320
+        return min(135, max(56, controller.maxExpandedContentHeight - baselineDeduction))
     }
     
     private var contextChipLabel: String {
@@ -930,12 +1326,15 @@ public struct DynamicIslandContainerView: View {
                             .fill(Color.omniAccent)
                             .frame(width: 5, height: 5)
                     } else {
-                        Text("⌥⇧D")
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(DynamicIslandPalette.textMuted)
+                        ViewThatFits(in: .horizontal) {
+                            Text("⌥⇧D")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(DynamicIslandPalette.textMuted)
+                            EmptyView()
+                        }
                     }
                 }
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 4.5)
                 .background(
                     ZStack {
@@ -966,7 +1365,523 @@ public struct DynamicIslandContainerView: View {
             .accessibilityValue(isCursorDictating ? "Dictating to \(cursorDictationTargetAppName ?? "Cursor")" : "Off")
             .accessibilityHint("Starts or stops hands-free speech dictation directly into the focused app using Option Shift D")
             
+            focusShortcutButton
+            
             Spacer(minLength: 0)
+        }
+    }
+    
+    private var focusShortcutButton: some View {
+        let timer = timerManager.activeTimer
+        let isActive = timer != nil
+        let accent: Color = timer.map(timerAccentColor) ?? DynamicIslandPalette.textSecondary
+        let iconName: String = {
+            guard let timer else { return "timer" }
+            switch timer.state {
+            case .running: return "timer"
+            case .paused: return "pause.fill"
+            case .completed: return "checkmark.circle.fill"
+            }
+        }()
+        let labelText: String = {
+            guard let timer else { return "25m" }
+            return timer.state == .completed ? "Done" : timer.formattedRemaining
+        }()
+        
+        return Button(action: handleFocusShortcutTap) {
+            HStack(spacing: 4) {
+                Image(systemName: iconName)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(accent)
+                
+                Text(labelText)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(isActive ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4.5)
+            .background(
+                ZStack {
+                    DynamicIslandPalette.controlFill
+                    if isActive {
+                        accent.opacity(0.18)
+                    }
+                }
+            )
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(
+                        isActive ? accent.opacity(0.75) : DynamicIslandPalette.inputStroke,
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .layoutPriority(1)
+        .help(focusShortcutHelpText)
+        .accessibilityLabel(focusShortcutAccessibilityLabel)
+        .accessibilityValue(focusShortcutAccessibilityValue)
+        .accessibilityHint(focusShortcutAccessibilityHint)
+    }
+    
+    private var focusShortcutHelpText: String {
+        guard let timer = timerManager.activeTimer else {
+            return "Start a 25-minute Focus timer"
+        }
+        switch timer.state {
+        case .running:
+            return "Pause \(timer.label) timer (\(timer.formattedRemaining) remaining)"
+        case .paused:
+            return "Resume \(timer.label) timer (\(timer.formattedRemaining) remaining)"
+        case .completed:
+            return "Dismiss completed \(timer.label) timer"
+        }
+    }
+    
+    private var focusShortcutAccessibilityLabel: String {
+        timerManager.activeTimer == nil ? "Start 25-minute Focus timer" : "Focus timer shortcut"
+    }
+    
+    private var focusShortcutAccessibilityValue: String {
+        guard let timer = timerManager.activeTimer else { return "Idle" }
+        switch timer.state {
+        case .running: return "Running, \(timer.formattedRemaining) remaining"
+        case .paused: return "Paused, \(timer.formattedRemaining) remaining"
+        case .completed: return "Completed"
+        }
+    }
+    
+    private var focusShortcutAccessibilityHint: String {
+        guard let timer = timerManager.activeTimer else {
+            return "Starts a 25-minute focus countdown timer in the Dynamic Island"
+        }
+        switch timer.state {
+        case .running: return "Pauses the active focus timer"
+        case .paused: return "Resumes the paused focus timer"
+        case .completed: return "Dismisses the completed timer alert"
+        }
+    }
+    
+    private func handleFocusShortcutTap() {
+        controller.pinExpansion()
+        guard let timer = timerManager.activeTimer else {
+            timerManager.startTimer(durationSeconds: 25 * 60, label: "Focus")
+            preferredLiveActivitySource = .timer
+            return
+        }
+        switch timer.state {
+        case .running:
+            timerManager.pauseTimer()
+            preferredLiveActivitySource = .timer
+        case .paused:
+            timerManager.resumeTimer()
+            preferredLiveActivitySource = .timer
+        case .completed:
+            timerManager.dismissCompletedBanner()
+        }
+    }
+    
+    // MARK: - Expanded Live Activity Strip
+    
+    private var liveActivityStrip: some View {
+        let sources = availableLiveActivitySources
+        let selectedSource = resolvedLiveActivitySource
+        return VStack(alignment: .leading, spacing: 7) {
+            if sources.count > 1 {
+                HStack(spacing: 5) {
+                    ForEach(sources) { source in
+                        let isSelected = (selectedSource == source)
+                        Button(action: {
+                            controller.pinExpansion()
+                            preferredLiveActivitySource = source
+                        }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: source.iconName)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(isSelected ? Color.omniAccent : DynamicIslandPalette.textMuted)
+                                
+                                Text(source.tabTitle)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(isSelected ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(isSelected ? Color.omniAccent.opacity(0.22) : DynamicIslandPalette.controlFill)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(isSelected ? Color.omniAccent.opacity(0.65) : DynamicIslandPalette.inputStroke, lineWidth: 1)
+                            )
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .accessibilityLabel("\(source.tabTitle) live activity")
+                        .accessibilityValue(isSelected ? "Selected" : "Available")
+                        .accessibilityHint("Shows \(source.tabTitle) controls in the live activity strip")
+                        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                    }
+                    
+                    Spacer(minLength: 0)
+                }
+            }
+            
+            if let source = selectedSource {
+                switch source {
+                case .timer:
+                    if let timer = timerManager.activeTimer {
+                        timerActivityCard(timer)
+                    }
+                case .media:
+                    if let media = mediaMonitor.nowPlaying, media.isActive {
+                        mediaActivityCard(media)
+                    }
+                case .meeting:
+                    if let meeting = calendarMonitor.nextMeeting {
+                        meetingActivityCard(meeting)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(DynamicIslandPalette.inputFill)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+        )
+    }
+    
+    private func timerActivityCard(_ timer: FocusTimerSnapshot) -> some View {
+        let accent = timerAccentColor(timer)
+        let iconName: String = {
+            switch timer.state {
+            case .running: return "timer"
+            case .paused: return "pause.circle.fill"
+            case .completed: return "checkmark.circle.fill"
+            }
+        }()
+        let subtitle: String = {
+            switch timer.state {
+            case .running: return "Focus timer running"
+            case .paused: return "Timer paused"
+            case .completed: return "Session complete"
+            }
+        }()
+        
+        return HStack(spacing: 8) {
+            Image(systemName: iconName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(accent)
+                .frame(width: 24, height: 24)
+                .background(accent.opacity(0.16))
+                .clipShape(Circle())
+            
+            VStack(alignment: .leading, spacing: 1) {
+                Text(timer.label)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                
+                Text(subtitle)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(DynamicIslandPalette.textSecondary)
+                    .lineLimit(1)
+            }
+            
+            Spacer(minLength: 4)
+            
+            Text(timer.formattedRemaining)
+                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(timer.state == .completed ? Color.omniEmerald : DynamicIslandPalette.textPrimary)
+                .accessibilityLabel("Remaining time \(timer.formattedRemaining)")
+            
+            HStack(spacing: 5) {
+                if timer.state != .completed {
+                    Button(action: {
+                        controller.pinExpansion()
+                        if timer.state == .running {
+                            timerManager.pauseTimer()
+                        } else {
+                            timerManager.resumeTimer()
+                        }
+                    }) {
+                        Image(systemName: timer.state == .running ? "pause.fill" : "play.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(DynamicIslandPalette.textPrimary)
+                            .frame(width: 24, height: 24)
+                            .background(DynamicIslandPalette.controlFill)
+                            .clipShape(Circle())
+                            .overlay(
+                                Circle()
+                                    .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                            )
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help(timer.state == .running ? "Pause timer" : "Resume timer")
+                    .accessibilityLabel(timer.state == .running ? "Pause focus timer" : "Resume focus timer")
+                    .accessibilityHint(timer.state == .running ? "Pauses the active countdown timer" : "Resumes the paused countdown timer")
+                }
+                
+                Button(action: {
+                    controller.pinExpansion()
+                    timerManager.addTime(seconds: 300)
+                }) {
+                    Text("+5m")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
+                        .padding(.horizontal, 7)
+                        .frame(height: 24)
+                        .background(DynamicIslandPalette.controlFill)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("Add 5 minutes to timer")
+                .accessibilityLabel("Add 5 minutes")
+                .accessibilityHint("Extends the focus timer by five minutes")
+                
+                Button(action: {
+                    controller.pinExpansion()
+                    if timer.state == .completed {
+                        timerManager.dismissCompletedBanner()
+                    } else {
+                        timerManager.stopTimer()
+                    }
+                }) {
+                    Image(systemName: timer.state == .completed ? "xmark" : "stop.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(Color.omniRed)
+                        .frame(width: 24, height: 24)
+                        .background(Color.omniRed.opacity(0.14))
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(Color.omniRed.opacity(0.35), lineWidth: 1)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help(timer.state == .completed ? "Dismiss completed timer" : "Stop timer")
+                .accessibilityLabel(timer.state == .completed ? "Dismiss completed timer" : "Stop focus timer")
+                .accessibilityHint(timer.state == .completed ? "Clears the completed timer notification" : "Stops and clears the active focus timer")
+            }
+        }
+    }
+    
+    private func mediaActivityCard(_ media: NowPlayingSnapshot) -> some View {
+        let subtitle: String = {
+            if let artist = media.artist, !artist.isEmpty {
+                return "\(artist) • \(media.playerName)"
+            }
+            return media.playerName
+        }()
+        let isPlaying = (media.playbackState == .playing)
+        
+        return HStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .fill((isPlaying ? Color.omniEmerald : DynamicIslandPalette.controlFill).opacity(isPlaying ? 0.16 : 1.0))
+                if isPlaying {
+                    LiveActivityEqualizerBars(
+                        isPlaying: true,
+                        barCount: 3,
+                        barWidth: 2,
+                        maxHeight: 11,
+                        spacing: 1.5,
+                        activeColor: Color.omniEmerald
+                    )
+                } else {
+                    Image(systemName: media.isGenericSystemAudio ? "waveform" : "music.note")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                }
+            }
+            .frame(width: 24, height: 24)
+            
+            VStack(alignment: .leading, spacing: 1) {
+                Text(media.title)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                
+                Text(subtitle)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(DynamicIslandPalette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            
+            Spacer(minLength: 4)
+            
+            HStack(spacing: 5) {
+                Button(action: {
+                    controller.pinExpansion()
+                    Task { await mediaMonitor.sendCommand(.previousTrack) }
+                }) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
+                        .frame(width: 24, height: 24)
+                        .background(DynamicIslandPalette.controlFill)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("Previous track")
+                .accessibilityLabel("Previous track")
+                .accessibilityHint("Skips to the previous media track")
+                
+                Button(action: {
+                    controller.pinExpansion()
+                    Task { await mediaMonitor.sendCommand(.playPause) }
+                }) {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
+                        .frame(width: 26, height: 26)
+                        .background(isPlaying ? Color.omniEmerald.opacity(0.22) : DynamicIslandPalette.controlFill)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(isPlaying ? Color.omniEmerald.opacity(0.55) : DynamicIslandPalette.inputStroke, lineWidth: 1)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help(isPlaying ? "Pause media" : "Play media")
+                .accessibilityLabel(isPlaying ? "Pause playback" : "Play playback")
+                .accessibilityHint("Toggles active desktop media playback")
+                
+                Button(action: {
+                    controller.pinExpansion()
+                    Task { await mediaMonitor.sendCommand(.nextTrack) }
+                }) {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
+                        .frame(width: 24, height: 24)
+                        .background(DynamicIslandPalette.controlFill)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("Next track")
+                .accessibilityLabel("Next track")
+                .accessibilityHint("Skips to the next media track")
+                
+                Button(action: {
+                    controller.pinExpansion()
+                    Task { await mediaMonitor.syncRunningPlayersMetadata() }
+                }) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .frame(width: 22, height: 22)
+                        .background(DynamicIslandPalette.controlFill)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("Sync Music / Spotify track metadata")
+                .accessibilityLabel("Sync media metadata")
+                .accessibilityHint("Refreshes track title and artist from running Music or Spotify players")
+            }
+        }
+    }
+    
+    private func meetingActivityCard(_ meeting: UpcomingMeetingSnapshot) -> some View {
+        let countdown = meetingCountdownLabel(meeting)
+        let isNow = (countdown == "Now")
+        
+        return HStack(spacing: 8) {
+            Image(systemName: "calendar.badge.clock")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(isNow ? Color.omniEmerald : Color.omniAmber)
+                .frame(width: 24, height: 24)
+                .background((isNow ? Color.omniEmerald : Color.omniAmber).opacity(0.16))
+                .clipShape(Circle())
+            
+            VStack(alignment: .leading, spacing: 1) {
+                Text(meeting.title)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                
+                if let calendarTitle = meeting.calendarTitle, !calendarTitle.isEmpty {
+                    Text(calendarTitle)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            
+            Spacer(minLength: 4)
+            
+            Text(countdown)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundColor(isNow ? Color.omniEmerald : Color.omniAmber)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background((isNow ? Color.omniEmerald : Color.omniAmber).opacity(0.16))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke((isNow ? Color.omniEmerald : Color.omniAmber).opacity(0.45), lineWidth: 1)
+                )
+                .accessibilityLabel("Starts \(countdown)")
+            
+            if let meetingURL = meeting.meetingURL {
+                Button(action: {
+                    controller.pinExpansion()
+                    NSWorkspace.shared.open(meetingURL)
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "video.fill")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("Join")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                    }
+                    .foregroundColor(Color.black)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .background(Color.omniEmerald)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("Open meeting link in browser")
+                .accessibilityLabel("Join \(meeting.title)")
+                .accessibilityHint("Opens the HTTPS meeting link in your browser")
+            }
         }
     }
     
@@ -1190,6 +2105,12 @@ extension AgentToolTraceStep {
             return "Screen"
         } else if toolName.hasPrefix("text_") {
             return "Text"
+        } else if toolName.hasPrefix("live_activity_media_") {
+            return "Media"
+        } else if toolName.hasPrefix("live_activity_timer_") {
+            return "Timer"
+        } else if toolName.hasPrefix("live_activity_") {
+            return "Activity"
         }
         let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
         return prefix.isEmpty ? "Tool" : prefix.capitalized

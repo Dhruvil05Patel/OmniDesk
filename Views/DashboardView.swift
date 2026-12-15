@@ -334,6 +334,9 @@ struct SettingsView: View {
     @ObservedObject private var activationEngine = VoiceActivationEngine.shared
     @ObservedObject private var ackPlayer = WakeAcknowledgementPlayer.shared
     @ObservedObject private var viewModel = MainViewModel.shared
+    @ObservedObject private var panelController = DynamicIslandPanelController.shared
+    @ObservedObject private var timerManager = FocusTimerManager.shared
+    @ObservedObject private var mediaMonitor = MediaPlaybackMonitor.shared
     @State private var whisperConfig = WhisperKitEngine.shared.currentConfig()
     @Environment(\.dismiss) private var dismiss
     
@@ -853,6 +856,9 @@ struct SettingsView: View {
                 // Screen & Selection Context Section
                 screenContextSection
                 
+                // Notch Live Activities & Fullscreen Section
+                liveActivitiesSection
+                
                 // Appearance Section
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
@@ -1278,6 +1284,229 @@ struct SettingsView: View {
             .padding(.top, 2)
         }
         .minimalCard(padding: 14, cornerRadius: 10)
+    }
+    
+    private var liveActivitiesSection: some View {
+        let leadOptions: [Int] = {
+            let defaults = [0, 5, 15, 30, 60]
+            if defaults.contains(viewModel.calendarLeadMinutes) {
+                return defaults
+            }
+            return (defaults + [viewModel.calendarLeadMinutes]).sorted()
+        }()
+        
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "rectangle.topthird.inset.filled")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                
+                Text("NOTCH LIVE ACTIVITIES & FULLSCREEN")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            Toggle(isOn: $viewModel.enableNotchLiveActivities) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show Notch Live Activities")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Displays active focus timers, media playback, and upcoming meetings in the Dynamic Island")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Show Notch Live Activities")
+            .accessibilityHint("Enables timer, media, and upcoming meeting live activities inside the Dynamic Island")
+            
+            Toggle(isOn: $viewModel.showCollapsedNotchWings) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Compact Notch Wings When Active")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Shows symmetrical side cues around the camera cutout while active; idle returns strictly flush to the hardware notch")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Compact Notch Wings When Active")
+            .accessibilityHint("Toggles symmetrical collapsed notch wings when a live activity is active while keeping idle flush to the notch")
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Fullscreen Behavior")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                    Text(fullscreenBehaviorSummary(panelController.fullscreenBehavior))
+                        .font(.system(size: 9.5))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Picker("", selection: $panelController.fullscreenBehavior) {
+                    ForEach(FullscreenBehaviorMode.allCases) { mode in
+                        Text(fullscreenBehaviorLabel(mode)).tag(mode)
+                    }
+                }
+                .pickerStyle(MenuPickerStyle())
+                .frame(width: 175)
+                .accessibilityLabel("Fullscreen Behavior")
+                .accessibilityHint("Chooses how the notch panel behaves while a fullscreen app or video is active")
+            }
+            
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Upcoming Meeting Lead Time")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                    Text("Passively shows the next non-all-day Calendar event when authorized")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Picker("", selection: $viewModel.calendarLeadMinutes) {
+                    ForEach(leadOptions, id: \.self) { minutes in
+                        Text(calendarLeadTimeLabel(minutes)).tag(minutes)
+                    }
+                }
+                .pickerStyle(MenuPickerStyle())
+                .frame(width: 130)
+                .accessibilityLabel("Upcoming Meeting Lead Time")
+                .accessibilityHint("Selects how early upcoming Calendar meetings appear in Notch Live Activities")
+            }
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            Toggle(isOn: $viewModel.autoApproveLiveActivityTools) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Allow Instant Voice Timer & Media Controls")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Runs reversible voice timer and playback controls without an approval prompt")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Allow Instant Voice Timer and Media Controls")
+            .accessibilityHint("Skips confirmation prompts when controlling focus timers or media playback by voice")
+            
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    focusTimerActionCapsule
+                    syncMediaActionCapsule
+                    Spacer(minLength: 0)
+                }
+                
+                VStack(alignment: .leading, spacing: 6) {
+                    focusTimerActionCapsule
+                    syncMediaActionCapsule
+                }
+            }
+            .padding(.top, 2)
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+    
+    private var focusTimerActionCapsule: some View {
+        let hasActiveTimer = (timerManager.activeTimer != nil)
+        let accentColor = hasActiveTimer ? Color.omniRed : Color.omniAccent
+        return Button(action: {
+            if hasActiveTimer {
+                timerManager.stopTimer()
+            } else {
+                timerManager.startTimer(durationSeconds: 25 * 60, label: "Focus")
+            }
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: hasActiveTimer ? "stop.circle.fill" : "timer")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(accentColor)
+                Text(hasActiveTimer ? "Stop Focus Timer" : "Start 25m Focus")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Color.omniTextPrimary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(accentColor.opacity(0.14))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(accentColor.opacity(0.45), lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .help(hasActiveTimer ? "Stop and clear the active focus timer" : "Start a 25-minute Focus timer in the Dynamic Island")
+        .accessibilityLabel(hasActiveTimer ? "Stop Focus Timer" : "Start 25m Focus")
+        .accessibilityHint(hasActiveTimer ? "Stops and dismisses the current focus countdown timer" : "Starts a 25-minute focus timer in the notch Dynamic Island")
+    }
+    
+    private var syncMediaActionCapsule: some View {
+        Button(action: {
+            Task { await mediaMonitor.syncRunningPlayersMetadata() }
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Color.omniTextSecondary)
+                Text("Sync Music / Spotify")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(Color.omniTextPrimary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.omniPillBackground)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.omniBorder, lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .help("Fetch current track metadata from already-running Music or Spotify apps")
+        .accessibilityLabel("Sync Music or Spotify")
+        .accessibilityHint("Refreshes Now Playing track info from running Music or Spotify apps without launching closed apps")
+    }
+    
+    private func fullscreenBehaviorLabel(_ mode: FullscreenBehaviorMode) -> String {
+        switch mode {
+        case .autoHide:
+            return "Auto-Hide Panel"
+        case .suppressHoverOnly:
+            return "Disable Hover Only"
+        case .alwaysShow:
+            return "Always Show"
+        }
+    }
+    
+    private func fullscreenBehaviorSummary(_ mode: FullscreenBehaviorMode) -> String {
+        switch mode {
+        case .autoHide:
+            return "Hides notch panel during fullscreen apps or videos; hotkeys and wake word still summon it"
+        case .suppressHoverOnly:
+            return "Keeps notch visible in fullscreen while blocking accidental hover expansion"
+        case .alwaysShow:
+            return "Keeps notch hover expansion and Live Activities active in fullscreen Spaces"
+        }
+    }
+    
+    private func calendarLeadTimeLabel(_ minutes: Int) -> String {
+        minutes <= 0 ? "Off (0)" : "\(minutes) min"
     }
     
     private func openSystemPrivacySettings(anchor: String) {
