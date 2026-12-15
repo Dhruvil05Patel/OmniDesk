@@ -39,6 +39,16 @@ private struct ReplyContentHeightPreferenceKey: PreferenceKey {
     }
 }
 
+private struct HeaderHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
 /// Custom continuous Bezier Dynamic Island silhouette with top concave bezel ears and deep rounded bottom corners.
 struct DynamicIslandNotchShape: Shape, InsettableShape {
     var topCurveRadius: CGFloat
@@ -182,6 +192,7 @@ public struct DynamicIslandContainerView: View {
     @State private var argumentEditError: String? = nil
     @State private var isHovered: Bool = false
     @State private var measuredReplyHeight: CGFloat = 0
+    @State private var measuredHeaderHeight: CGFloat = 28
     @State private var measuredExpandedBodyHeight: CGFloat = 0
     @State private var preferredLiveActivitySource: LiveActivitySourceKind?
     @FocusState private var isCommandFieldFocused: Bool
@@ -199,12 +210,13 @@ public struct DynamicIslandContainerView: View {
         ZStack(alignment: .top) {
             if controller.isExpanded {
                 expandedView
+                    .allowsHitTesting(controller.isExpanded)
                     .transition(
                         reduceMotion
                             ? .opacity
                             : .asymmetric(
-                                insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
-                                removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
+                                insertion: .opacity.combined(with: .scale(scale: 0.76, anchor: .top)),
+                                removal: .opacity.combined(with: .scale(scale: 0.76, anchor: .top))
                             )
                     )
             } else {
@@ -215,7 +227,7 @@ public struct DynamicIslandContainerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
         .animation(
-            reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.84),
+            reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.26, dampingFraction: 0.86),
             value: controller.isExpanded
         )
         .animation(
@@ -225,7 +237,7 @@ public struct DynamicIslandContainerView: View {
         .onPreferenceChange(IslandHeightPreferenceKey.self) { newHeight in
             DispatchQueue.main.async {
                 guard controller.isExpanded, newHeight > 0 else { return }
-                controller.updateExpandedHeight(newHeight)
+                controller.updateExpandedHeight(newHeight, deferShrink: !reduceMotion)
             }
         }
         .onChange(of: controller.isExpanded) { _, expanded in
@@ -237,7 +249,6 @@ public struct DynamicIslandContainerView: View {
             } else if !expanded {
                 isCommandFieldFocused = false
                 isArgumentsEditorFocused = false
-                measuredExpandedBodyHeight = 0
             }
         }
         .onChange(of: controller.expansionReason) { _, reason in
@@ -424,7 +435,14 @@ public struct DynamicIslandContainerView: View {
                 )
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(
+            width: max(100, controller.collapsedContentSize.width),
+            height: max(24, controller.collapsedContentSize.height)
+        )
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86),
+            value: controller.collapsedWingWidth
+        )
         .contentShape(notchShape)
         .onTapGesture {
             controller.setExpanded(true, reason: .pinned)
@@ -736,6 +754,7 @@ public struct DynamicIslandContainerView: View {
                 }
             }
             .frame(height: 12)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: liveAudioLevel)
             .accessibilityHidden(true)
         } else if isCursorDictating {
             Image(systemName: "text.cursor")
@@ -766,11 +785,21 @@ public struct DynamicIslandContainerView: View {
         let headerMinHeight: CGFloat = controller.hasNotch ? max(28, controller.activeNotchRect.height - 8) : 28
         let chromeOverhead: CGFloat = topPadding + headerMinHeight + 12 + 16 + 14 + 2
         let maxBodyHeight = max(120, controller.maxExpandedContentHeight - max(76, ceil(chromeOverhead)))
+        let targetBodyHeight = min(
+            max(measuredExpandedBodyHeight > 0 ? measuredExpandedBodyHeight : 120, 100),
+            maxBodyHeight
+        )
+        let targetTotalHeight = topPadding + max(headerMinHeight, measuredHeaderHeight) + 12 + targetBodyHeight + 16 + 14 + 2
         
         return VStack(spacing: 12) {
             // Header Bar (splits cleanly around physical notch when present and remains pinned at top)
             headerBar
                 .frame(minHeight: headerMinHeight)
+                .background(
+                    GeometryReader { headerProxy in
+                        Color.clear.preference(key: HeaderHeightPreferenceKey.self, value: headerProxy.size.height)
+                    }
+                )
             
             // Content Card: bounded cleanly below headerBar so neither header nor bottom curves ever clip
             boundedExpandedBody(maxBodyHeight: maxBodyHeight)
@@ -780,18 +809,16 @@ public struct DynamicIslandContainerView: View {
         .padding(.bottom, 16)
         .frame(width: controller.expandedContentWidth)
         .background(
-            ZStack(alignment: .top) {
-                if !reduceTransparency {
-                    VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                }
-                LinearGradient(
-                    colors: reduceTransparency
-                        ? [DynamicIslandPalette.opaqueSurface, DynamicIslandPalette.opaqueSurface]
-                        : [Color.black.opacity(0.98), DynamicIslandPalette.surface],
-                    startPoint: .top,
-                    endPoint: .bottom
+            expandedShape
+                .fill(
+                    LinearGradient(
+                        colors: reduceTransparency
+                            ? [DynamicIslandPalette.opaqueSurface, DynamicIslandPalette.opaqueSurface]
+                            : [Color.black.opacity(0.96), DynamicIslandPalette.surface],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-            }
             .clipShape(expandedShape)
             .overlay(
                 expandedShape
@@ -821,11 +848,14 @@ public struct DynamicIslandContainerView: View {
         )
         .padding(.bottom, 14)
         .fixedSize(horizontal: false, vertical: true)
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: IslandHeightPreferenceKey.self, value: proxy.size.height + 2)
+        .preference(key: IslandHeightPreferenceKey.self, value: controller.isExpanded ? targetTotalHeight : 0)
+        .onPreferenceChange(HeaderHeightPreferenceKey.self) { newHeaderHeight in
+            DispatchQueue.main.async {
+                if abs(measuredHeaderHeight - newHeaderHeight) > 1 {
+                    measuredHeaderHeight = newHeaderHeight
+                }
             }
-        )
+        }
         .onPreferenceChange(ExpandedBodyHeightPreferenceKey.self) { newHeight in
             DispatchQueue.main.async {
                 if abs(measuredExpandedBodyHeight - newHeight) > 1 {
@@ -848,6 +878,10 @@ public struct DynamicIslandContainerView: View {
         }
         .scrollDisabled(!isOverflowing)
         .frame(height: resolvedHeight)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86),
+            value: measuredExpandedBodyHeight
+        )
     }
     
     private var expandedBodyMeasurer: some View {
@@ -1241,6 +1275,7 @@ public struct DynamicIslandContainerView: View {
                                 }
                             }
                             .frame(height: 14)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: liveAudioLevel)
                             .accessibilityHidden(true)
                         }
                     }
