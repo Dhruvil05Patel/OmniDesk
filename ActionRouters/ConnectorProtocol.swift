@@ -60,13 +60,28 @@ public struct ToolDefinition: Identifiable, Codable, Sendable {
 extension ToolDefinition {
     /// Converts this `ToolDefinition` into an OpenAI / Groq function-calling tool dictionary.
     public nonisolated func toGroqToolDictionary() -> [String: Any] {
+        toGroqToolDictionary(compact: false)
+    }
+
+    /// Converts this `ToolDefinition` into a full or token-compacted OpenAI / Groq tool dictionary.
+    public nonisolated func toGroqToolDictionary(compact: Bool) -> [String: Any] {
         var propertiesDict: [String: Any] = [:]
         if let props = parameters.properties {
             for (key, prop) in props {
+                let propDesc: String
+                if compact {
+                    // Never clip quoted enum choices ('add_minutes', 'previous', 'sync_metadata') or format hints
+                    let propLimit = prop.description.contains("'") ? 128 : 88
+                    propDesc = Self.compactSchemaText(prop.description, maxLength: propLimit)
+                } else {
+                    propDesc = prop.description
+                }
                 var schema: [String: Any] = [
-                    "type": prop.type,
-                    "description": prop.description
+                    "type": prop.type
                 ]
+                if !propDesc.isEmpty {
+                    schema["description"] = propDesc
+                }
                 if let items = prop.items, !items.isEmpty {
                     schema["items"] = items
                 } else if prop.type == "array" {
@@ -77,11 +92,12 @@ extension ToolDefinition {
         }
         
         let schemaType = parameters.type.isEmpty ? "object" : parameters.type
+        let toolDesc = compact ? Self.compactSchemaText(description, maxLength: 120) : description
         return [
             "type": "function",
             "function": [
                 "name": name,
-                "description": description,
+                "description": toolDesc,
                 "parameters": [
                     "type": schemaType,
                     "properties": propertiesDict,
@@ -89,6 +105,17 @@ extension ToolDefinition {
                 ]
             ]
         ]
+    }
+
+    private nonisolated static func compactSchemaText(_ text: String, maxLength: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxLength else { return trimmed }
+        if let sentenceEnd = trimmed.firstIndex(of: "."),
+           trimmed.distance(from: trimmed.startIndex, to: sentenceEnd) >= 16,
+           trimmed.distance(from: trimmed.startIndex, to: sentenceEnd) < maxLength {
+            return String(trimmed[...sentenceEnd])
+        }
+        return String(trimmed.prefix(max(0, maxLength - 3))) + "..."
     }
 }
 

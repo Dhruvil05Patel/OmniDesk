@@ -271,6 +271,12 @@ final class VoiceActivationTests: XCTestCase {
     @MainActor
     func testHotkeyActivationFlow() {
         let engine = VoiceActivationEngine.shared
+        defer {
+            WakeAcknowledgementPlayer.shared.stopAllPlayback()
+            VoiceService.shared.stopRecording()
+            engine.onCommandCaptured = nil
+            engine.transition(to: .listening)
+        }
         var capturedQuery: String?
         engine.onCommandCaptured = { query in
             capturedQuery = query
@@ -449,5 +455,44 @@ final class VoiceActivationTests: XCTestCase {
         engine.handleAudioConfigurationChange()
         
         XCTAssertTrue(true)
+    }
+
+    // MARK: - 13. Zero-Allocation Ring Buffer RMS & Resampler Reuse Tests
+
+    func testAudioRingBufferWrapAroundRMSAndScratchResampling() {
+        let buffer = AudioRingBuffer(sampleRate: 16000.0, windowDuration: 0.1) // capacity = 1600
+        let first = [Float](repeating: 0.1, count: 1200)
+        buffer.append(samples: first)
+        let second = [Float](repeating: 0.5, count: 800) // wraps around circular capacity
+        buffer.append(samples: second)
+
+        XCTAssertEqual(buffer.currentCount, buffer.capacity)
+        XCTAssertEqual(buffer.rawRMS(windowSamples: 800), 0.5, accuracy: 0.001)
+        XCTAssertEqual(buffer.currentRMS(windowSamples: 800), 1.0, accuracy: 0.001)
+
+        let accumulator = CommandAudioAccumulator()
+        let sineInput = (0..<480).map { Float(sin(Double($0) * 0.1)) * 0.3 }
+        var scratch: [Float] = []
+        scratch.reserveCapacity(512)
+        sineInput.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                accumulator.resample(rawPtr: base, count: ptr.count, from: 48000.0, to: 16000.0, into: &scratch)
+            }
+        }
+        XCTAssertEqual(scratch.count, 160)
+
+        let oneShot = sineInput.withUnsafeBufferPointer { ptr in
+            accumulator.resampleToTarget(rawPtr: ptr.baseAddress!, count: ptr.count, from: 48000.0, to: 16000.0)
+        }
+        XCTAssertEqual(scratch.count, oneShot.count)
+        XCTAssertEqual(scratch[0], oneShot[0], accuracy: 0.0001)
+        XCTAssertEqual(scratch[80], oneShot[80], accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testVoiceServiceIdempotentEchoCancellationDisable() {
+        // Ensures toggling AEC off when mainMixerNode is disconnected runs safely without throwing/crashing
+        VoiceService.shared.setEchoCancellationEnabled(false)
+        XCTAssertTrue(VoiceService.shared.state == .idle || VoiceService.shared.state == .idleListening || VoiceService.shared.state == .recording)
     }
 }

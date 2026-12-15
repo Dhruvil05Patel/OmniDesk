@@ -92,6 +92,143 @@ public final class ActionHandler: @unchecked Sendable {
             .map { $0.toGroqToolDictionary() }
     }
     
+    /// Builds a prompt-scoped, token-compacted Groq `tools` JSON array so multi-step loops fit cleanly within ITPM quotas.
+    public func groqToolsPayload(
+        forPrompt prompt: String,
+        conversationTexts: [String] = [],
+        priorToolNames: [String] = [],
+        includeScreenTools: Bool = false
+    ) -> [[String: Any]] {
+        let selectedIds = Self.selectRelevantConnectorIds(
+            prompt: prompt,
+            conversationTexts: conversationTexts,
+            priorToolNames: priorToolNames,
+            includeScreenTools: includeScreenTools,
+            registeredConnectors: allConnectors
+        )
+        return allConnectors
+            .filter { selectedIds.contains($0.id) }
+            .sorted { $0.id < $1.id }
+            .flatMap { $0.tools }
+            .map { $0.toGroqToolDictionary(compact: true) }
+    }
+    
+    private static let builtInDomainKeywords: [(connectorId: String, keywords: [String])] = [
+        ("com.omnidesk.calendar", [
+            "calendar", "schedule", "event", "events", "meeting", "meetings", "appointment",
+            "free slot", "free time", "busy", "availability", "available", "reminder", "reminders",
+            "reschedule", "today", "tomorrow", "tonight", "yesterday", "next week",
+            "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+            "o'clock", "afternoon", "morning", "evening"
+        ]),
+        ("com.omnidesk.mail", [
+            "email", "e-mail", "mail", "inbox", "unread", "draft", "reply", "forward",
+            "subject", "recipient", "send message", "send a message", "gmail", "@"
+        ]),
+        ("com.omnidesk.obsidian", [
+            "obsidian", "vault", "note", "notes", "markdown", "daily note", "journal",
+            "knowledge base", "backlink"
+        ]),
+        ("com.omnidesk.apps", [
+            "open ", "launch ", "quit ", "close ", "terminate", "kill ", "app ", "apps",
+            "application", "window", "safari", "chrome", "slack", "finder", "terminal",
+            "xcode", "switch to", "focus on", "click ", "press ", "button",
+            "accessibility", "running app"
+        ]),
+        ("com.omnidesk.screen", [
+            "screen", "ocr", "on my screen", "active window", "this page", "this window",
+            "this code", "this error", "what's open", "what is open", "selected text",
+            "selection", "highlighted", "active tab", "current tab", "url", "browser",
+            "frontmost", "look at this", "summarize this", "read this", "explain this"
+        ]),
+        ("com.omnidesk.text", [
+            "dictate", "dictation", "insert text", "type ", "paste", "replace text",
+            "selected text", "rewrite", "rephrase", "proofread", "fix grammar", "polish"
+        ]),
+        ("com.omnidesk.live_activities", [
+            "timer", "pomodoro", "countdown", "stopwatch", "focus timer", "focus session",
+            "start a focus", "focus for ", "music", "song", "track", "now playing", "playing",
+            "spotify", "apple music", "pause ", "resume ", "skip ", "next track", "previous track",
+            "mute", "unmute", "live activity", "notch"
+        ])
+    ]
+    
+    private static let builtInToolPrefixes: [(prefix: String, connectorId: String)] = [
+        ("tasks_", "com.omnidesk.tasks"),
+        ("calendar_", "com.omnidesk.calendar"),
+        ("mail_", "com.omnidesk.mail"),
+        ("obsidian_", "com.omnidesk.obsidian"),
+        ("apps_", "com.omnidesk.apps"),
+        ("ax_", "com.omnidesk.apps"),
+        ("screen_", "com.omnidesk.screen"),
+        ("text_", "com.omnidesk.text"),
+        ("live_activity_", "com.omnidesk.live_activities")
+    ]
+    
+    /// Selects relevant built-in connectors (plus any custom/test connectors) using prompt and recent session signals.
+    public static func selectRelevantConnectorIds(
+        prompt: String,
+        conversationTexts: [String] = [],
+        priorToolNames: [String] = [],
+        includeScreenTools: Bool = false,
+        registeredConnectors: [any Connector]
+    ) -> Set<String> {
+        let knownIds = Set(builtInDomainKeywords.map(\.connectorId) + ["com.omnidesk.tasks"])
+        var selected = Set<String>()
+        
+        // Always include custom/non-built-in connectors and lightweight core Tasks connector
+        for connector in registeredConnectors {
+            if !knownIds.contains(connector.id) || connector.id == "com.omnidesk.tasks" {
+                selected.insert(connector.id)
+            }
+        }
+        
+        let corpus = ([prompt] + conversationTexts.suffix(6))
+            .joined(separator: " \n ")
+            .lowercased()
+        
+        var matchedDomain = false
+        for entry in builtInDomainKeywords {
+            if entry.keywords.contains(where: { corpus.contains($0) }) {
+                selected.insert(entry.connectorId)
+                matchedDomain = true
+            }
+        }
+        
+        // Match clock times ("9 am", "12:30pm", "4 PM") cleanly without false-matching "I am ..."
+        if corpus.range(of: #"\b\d{1,2}(?::\d{2})?\s?(?:am|pm)\b"#, options: .regularExpression) != nil {
+            selected.insert("com.omnidesk.calendar")
+            matchedDomain = true
+        }
+        
+        // Match focus durations ("start a 15 minute focus") cleanly
+        if corpus.contains("focus"),
+           corpus.range(of: #"\b\d+\s?(?:m|min|mins|minute|minutes|sec|secs|second|seconds)\b"#, options: .regularExpression) != nil {
+            selected.insert("com.omnidesk.live_activities")
+            matchedDomain = true
+        }
+        
+        if includeScreenTools {
+            selected.insert("com.omnidesk.screen")
+            matchedDomain = true
+        }
+        
+        for toolName in priorToolNames {
+            let lowerTool = toolName.lowercased()
+            if let match = builtInToolPrefixes.first(where: { lowerTool.hasPrefix($0.prefix) }) {
+                selected.insert(match.connectorId)
+                matchedDomain = true
+            }
+        }
+        
+        // Keep Calendar available on completely open-ended greetings/questions
+        if !matchedDomain {
+            selected.insert("com.omnidesk.calendar")
+        }
+        
+        return selected
+    }
+    
     /// Looks up the owning connector ID and risk classification for a globally registered tool name.
     public func toolMetadata(named toolName: String) -> (connectorId: String, riskLevel: ActionRiskLevel)? {
         for connector in allConnectors {

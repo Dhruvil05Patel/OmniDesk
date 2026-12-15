@@ -242,6 +242,8 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
     public let primaryModel: String
     public let fallbackModel: String
     private let candidateModels: [String]
+    private let cooldownLock = NSLock()
+    private var modelCooldownUntil: [String: CFAbsoluteTime] = [:]
     private let endpointURL: URL?
     private let session: URLSession
     private let apiKeyProvider: @Sendable () -> String?
@@ -289,19 +291,22 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
         var lastNon404Error: Error?
         var lastAnyError: Error?
         
-        for model in candidateModels {
+        for model in orderedModelsForAttempt() {
             do {
-                return try await performRequest(
+                let response = try await performRequest(
                     url: url,
                     apiKey: apiKey,
                     model: model,
                     messages: messages,
                     tools: tools
                 )
+                clearCooldown(for: model)
+                return response
             } catch let AgentTransportError.httpError(statusCode, body) {
                 lastAnyError = AgentTransportError.httpError(statusCode: statusCode, body: body)
                 if statusCode == 429 {
                     let delay = Self.parseRetryDelaySeconds(from: body)
+                    recordRateLimitCooldown(for: model, delaySeconds: delay)
                     print("ℹ️ Groq model '\(model)' returned HTTP 429. Rotating to next available model.")
                     rateLimitedModels.append((model: model, body: body, delaySeconds: delay))
                     lastNon404Error = AgentTransportError.httpError(statusCode: statusCode, body: body)
@@ -318,20 +323,23 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
             }
         }
         
-        if let firstRateLimited = rateLimitedModels.first {
-            let shortestDelay = rateLimitedModels.compactMap(\.delaySeconds).min() ?? 2.2
+        if let retryCandidate = rateLimitedModels.min(by: { ($0.delaySeconds ?? .infinity) < ($1.delaySeconds ?? .infinity) }) ?? rateLimitedModels.first {
+            let shortestDelay = retryCandidate.delaySeconds ?? 2.2
             let boundedDelay = min(max(shortestDelay, 0.5), 4.5)
-            print("⏳ Groq rate-limited across available candidates; waiting \(String(format: "%.2f", boundedDelay))s before retrying '\(firstRateLimited.model)'.")
+            print("⏳ Groq rate-limited across available candidates; waiting \(String(format: "%.2f", boundedDelay))s before retrying '\(retryCandidate.model)'.")
             try? await Task.sleep(nanoseconds: UInt64((boundedDelay + 0.15) * 1_000_000_000))
             do {
-                return try await performRequest(
+                let response = try await performRequest(
                     url: url,
                     apiKey: apiKey,
-                    model: firstRateLimited.model,
+                    model: retryCandidate.model,
                     messages: messages,
                     tools: tools
                 )
+                clearCooldown(for: retryCandidate.model)
+                return response
             } catch let AgentTransportError.httpError(statusCode, body) where statusCode == 429 {
+                recordRateLimitCooldown(for: retryCandidate.model, delaySeconds: Self.parseRetryDelaySeconds(from: body))
                 throw AgentTransportError.httpError(
                     statusCode: statusCode,
                     body: Self.friendlyRateLimitMessage(from: body)
@@ -340,6 +348,32 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
         }
         
         throw lastNon404Error ?? lastAnyError ?? AgentTransportError.invalidResponse("All candidate Groq models failed.")
+    }
+
+    private func orderedModelsForAttempt() -> [String] {
+        let now = CFAbsoluteTimeGetCurrent()
+        cooldownLock.lock()
+        let snapshot = modelCooldownUntil
+        cooldownLock.unlock()
+
+        let available = candidateModels.filter { (snapshot[$0] ?? 0) <= now }
+        let cooledDown = candidateModels
+            .filter { (snapshot[$0] ?? 0) > now }
+            .sorted { (snapshot[$0] ?? 0) < (snapshot[$1] ?? 0) }
+        return available + cooledDown
+    }
+
+    private func recordRateLimitCooldown(for model: String, delaySeconds: Double?) {
+        let cooldown = min(max((delaySeconds ?? 3.0) + 0.5, 2.0), 15.0)
+        cooldownLock.lock()
+        modelCooldownUntil[model] = CFAbsoluteTimeGetCurrent() + cooldown
+        cooldownLock.unlock()
+    }
+
+    private func clearCooldown(for model: String) {
+        cooldownLock.lock()
+        modelCooldownUntil.removeValue(forKey: model)
+        cooldownLock.unlock()
     }
     
     /// Extracts a short wait duration (in seconds) from Groq rate-limit error text such as "Please try again in 2.04s."

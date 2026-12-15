@@ -1078,4 +1078,68 @@ struct AgentOrchestratorTests {
         #expect(GroqToolTransport.parseRetryDelaySeconds(from: rateLimitMsg) == 2.04)
         #expect(GroqToolTransport.parseRetryDelaySeconds(from: "No delay here") == nil)
     }
+
+    // MARK: - 9. Scoped & Compact Groq Tool Schema Token Reduction
+
+    @Test func testScopedCompactGroqToolsPayloadReducesSchemaSizeAndPreservesDomains() throws {
+        let handler = ActionHandler.shared
+        let fullPayload = handler.groqToolsPayload()
+        let fullJSON = try JSONSerialization.data(withJSONObject: fullPayload)
+
+        let tasksPromptPayload = handler.groqToolsPayload(
+            forPrompt: "Add buy coffee to my task list"
+        )
+        let tasksJSON = try JSONSerialization.data(withJSONObject: tasksPromptPayload)
+        let taskToolNames = Set(tasksPromptPayload.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+
+        #expect(taskToolNames.contains("tasks_list"))
+        #expect(taskToolNames.contains("tasks_create"))
+        #expect(!taskToolNames.contains("mail_send_message"))
+        #expect(!taskToolNames.contains("obsidian_append_note"))
+        #expect(tasksPromptPayload.count < fullPayload.count)
+        #expect(Double(tasksJSON.count) < Double(fullJSON.count) * 0.35)
+
+        let compositePayload = handler.groqToolsPayload(
+            forPrompt: "Check my task list and add task to email my professor at 12 PM afternoon"
+        )
+        let compositeNames = Set(compositePayload.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+        #expect(compositeNames.contains("tasks_list"))
+        #expect(compositeNames.contains("calendar_list_events"))
+        #expect(compositeNames.contains("mail_send_message"))
+        #expect(!compositeNames.contains("screen_ocr_active_window"))
+        #expect(!compositeNames.contains("live_activity_timer_start"))
+
+        let followUpPayload = handler.groqToolsPayload(
+            forPrompt: "Reply yes please",
+            conversationTexts: ["Find my unread emails"],
+            priorToolNames: ["mail_search_messages"]
+        )
+        let followUpNames = Set(followUpPayload.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+        #expect(followUpNames.contains("mail_create_draft"))
+        #expect(followUpNames.contains("mail_send_message"))
+        #expect(followUpNames.contains("tasks_list"))
+
+        // Compact schema preserves quoted enum literals ('add_minutes', 'previous', 'sync_metadata')
+        let liveActivityPayload = handler.groqToolsPayload(forPrompt: "Start a 15 minute focus and previous track")
+        let timerControl = try #require(liveActivityPayload.first { ($0["function"] as? [String: Any])?["name"] as? String == "live_activity_timer_control" })
+        let timerProps = try #require(((timerControl["function"] as? [String: Any])?["parameters"] as? [String: Any])?["properties"] as? [String: Any])
+        let timerActionDesc = try #require((timerProps["action"] as? [String: Any])?["description"] as? String)
+        #expect(timerActionDesc.contains("'add_minutes'"))
+
+        let mediaControl = try #require(liveActivityPayload.first { ($0["function"] as? [String: Any])?["name"] as? String == "live_activity_media_control" })
+        let mediaProps = try #require(((mediaControl["function"] as? [String: Any])?["parameters"] as? [String: Any])?["properties"] as? [String: Any])
+        let mediaActionDesc = try #require((mediaProps["action"] as? [String: Any])?["description"] as? String)
+        #expect(mediaActionDesc.contains("'previous'"))
+        #expect(mediaActionDesc.contains("'sync_metadata'"))
+
+        // Word-boundary time matching: "I am testing" should not pull in Calendar, whereas "12:30pm" should
+        let plainAmPayload = handler.groqToolsPayload(forPrompt: "I am reviewing my obsidian notes")
+        let plainAmNames = Set(plainAmPayload.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+        #expect(plainAmNames.contains("obsidian_append_daily_note"))
+        #expect(!plainAmNames.contains("calendar_list_events"))
+
+        let clockTimePayload = handler.groqToolsPayload(forPrompt: "Meet Alex at 12:30pm")
+        let clockTimeNames = Set(clockTimePayload.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+        #expect(clockTimeNames.contains("calendar_list_events"))
+    }
 }
