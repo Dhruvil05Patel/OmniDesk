@@ -8,6 +8,7 @@
 import Testing
 import Foundation
 import AppKit
+import SwiftUI
 import CoreGraphics
 @testable import OmniDesk
 
@@ -1515,5 +1516,121 @@ struct LiveActivitiesAndFullscreenTests {
         #expect(systemPrompt.contains("live_activity_timer_control"))
         #expect(systemPrompt.contains("live_activity_media_control"))
         #expect(systemPrompt.contains("live_activity_status"))
+    }
+
+    // MARK: - 7. Panel Clipping Regression & Bidirectional Resize Tests
+
+    @Test @MainActor func testDynamicIslandPanelBidirectionalHeightResizeAndHostingSizingOptions() {
+        let controller = DynamicIslandPanelController.shared
+        controller.start()
+
+        let originalBehavior = controller.fullscreenBehavior
+        let originalFullscreen = controller.isFullscreenSpaceActive
+        let originalHeight = controller.expandedContentHeight
+        let originalExpanded = controller.isExpanded
+        let originalReason = controller.expansionReason
+
+        defer {
+            controller.fullscreenBehavior = originalBehavior
+            controller.updateFullscreenState(originalFullscreen)
+            controller.updateExpandedHeight(originalHeight)
+            controller.setExpanded(originalExpanded, reason: originalReason)
+        }
+
+        controller.fullscreenBehavior = .alwaysShow
+        controller.updateFullscreenState(false)
+
+        if #available(macOS 13.0, *) {
+            let hosting = controller.activePanel?.contentView as? NSHostingView<DynamicIslandContainerView>
+            #expect(hosting != nil)
+            #expect(hosting?.sizingOptions == [])
+        }
+
+        guard let screen = NSScreen.main ?? NSScreen.screens.first,
+              let panel = controller.activePanel else {
+            Issue.record("Expected active screen and DynamicIslandPanel for resize test")
+            return
+        }
+
+        controller.setExpanded(true, reason: .pinned)
+        controller.updateExpandedHeight(310)
+        #expect(controller.expandedContentHeight == 310)
+        #expect(abs(panel.frame.height - 310) < 1.0)
+        #expect(abs(panel.frame.maxY - screen.frame.maxY) < 1.0)
+
+        // Verify shrinking back works cleanly (bidirectional PreferenceKey + canceled animator guard)
+        controller.updateExpandedHeight(195)
+        #expect(controller.expandedContentHeight == 195)
+        #expect(abs(panel.frame.height - 195) < 1.0)
+        #expect(abs(panel.frame.maxY - screen.frame.maxY) < 1.0)
+    }
+
+    // MARK: - 8. Adaptive WCAG 2.2 AA Tokens & Modern View Instantiation Tests
+
+    private nonisolated static func resolvedSRGB(_ color: Color, appearanceName: NSAppearance.Name) -> (Double, Double, Double) {
+        let nsColor = NSColor(color)
+        var out = (0.0, 0.0, 0.0)
+        if let appearance = NSAppearance(named: appearanceName) {
+            appearance.performAsCurrentDrawingAppearance {
+                if let converted = nsColor.usingColorSpace(.sRGB) {
+                    out = (Double(converted.redComponent), Double(converted.greenComponent), Double(converted.blueComponent))
+                }
+            }
+        }
+        return out
+    }
+
+    private nonisolated static func relativeLuminance(_ rgb: (Double, Double, Double)) -> Double {
+        func linear(_ c: Double) -> Double {
+            c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb.0) + 0.7152 * linear(rgb.1) + 0.0722 * linear(rgb.2)
+    }
+
+    private nonisolated static func wcagContrast(_ c1: (Double, Double, Double), _ c2: (Double, Double, Double)) -> Double {
+        let l1 = relativeLuminance(c1)
+        let l2 = relativeLuminance(c2)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    @Test @MainActor func testAdaptiveWCAGDesignTokensAndSwiftUIViewsInstantiation() {
+        let white = (1.0, 1.0, 1.0)
+        let darkCard = (0.12, 0.13, 0.16)
+
+        // Verify Light Mode semantic tokens darken properly vs Dark Mode and pass WCAG 2.2 AA (>= 4.5:1)
+        let lightMuted = Self.resolvedSRGB(Color.omniTextMuted, appearanceName: .aqua)
+        let darkMuted = Self.resolvedSRGB(Color.omniTextMuted, appearanceName: .darkAqua)
+        #expect(lightMuted != darkMuted)
+        #expect(Self.wcagContrast(lightMuted, white) >= 4.5)
+        #expect(Self.wcagContrast(darkMuted, darkCard) >= 4.5)
+
+        let lightAccent = Self.resolvedSRGB(Color.omniAccent, appearanceName: .aqua)
+        let lightEmerald = Self.resolvedSRGB(Color.omniEmerald, appearanceName: .aqua)
+        let lightAmber = Self.resolvedSRGB(Color.omniAmber, appearanceName: .aqua)
+        let lightRed = Self.resolvedSRGB(Color.omniRed, appearanceName: .aqua)
+        #expect(Self.wcagContrast(lightAccent, white) >= 4.5)
+        #expect(Self.wcagContrast(lightEmerald, white) >= 4.5)
+        #expect(Self.wcagContrast(lightAmber, white) >= 4.5)
+        #expect(Self.wcagContrast(lightRed, white) >= 4.5)
+
+        // Verify destructive fill preserves >= 4.5:1 contrast with white label text
+        let destructive = Self.resolvedSRGB(Color.omniDestructiveFill, appearanceName: .darkAqua)
+        #expect(Self.wcagContrast(white, destructive) >= 4.5)
+
+        // Instantiate all modernized SwiftUI views inside NSHostingController without runtime layout crashes
+        let controllers: [NSViewController] = [
+            NSHostingController(rootView: DynamicIslandContainerView(controller: DynamicIslandPanelController.shared)),
+            NSHostingController(rootView: DashboardView()),
+            NSHostingController(rootView: SettingsView()),
+            NSHostingController(rootView: VoiceView(voiceService: .shared) { _ in }),
+            NSHostingController(rootView: TaskListView(viewModel: MainViewModel.shared)),
+            NSHostingController(rootView: ActionConfirmationModalView(policyGate: SafetyPolicyGate()))
+        ]
+        for vc in controllers {
+            vc.view.frame = NSRect(x: 0, y: 0, width: 520, height: 600)
+            vc.view.layoutSubtreeIfNeeded()
+            #expect(vc.view.frame.width == 520)
+            #expect(vc.view.frame.height == 600)
+        }
     }
 }
