@@ -15,7 +15,7 @@
 	<key>NSRemindersUsageDescription</key>
 	<string>OmniDesk needs reminders access to track tasks and follow-ups.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>OmniDesk needs permission to communicate with Apple Mail to search communications, prepare drafts, and manage messages, and with supported web browsers to read the active tab URL when querying screen context.</string>
+	<string>OmniDesk needs permission to communicate with Apple Mail to search communications, prepare drafts, and manage messages, with supported web browsers to read the active tab URL when querying screen context, and with Apple Music or Spotify when explicitly syncing Now Playing controls.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>OmniDesk captures a single frame of your active window on-demand for on-device Vision OCR only when you ask about what is on your screen.</string>
 	<key>GROQ_API_KEY</key>

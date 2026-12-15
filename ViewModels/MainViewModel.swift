@@ -33,6 +33,9 @@ public final class MainViewModel: ObservableObject {
     
     private let storageKey = "omni_saved_tasks_v1"
     private static let includeScreenContextDefaultsKey = "omni_include_screen_context"
+    private static let enableLiveActivitiesDefaultsKey = "omni_enable_live_activities"
+    private static let showCollapsedNotchWingsDefaultsKey = "omni_show_notch_wings"
+    private static let calendarLeadMinutesDefaultsKey = "omni_calendar_lead_minutes"
     private let isSharedInstance: Bool
     
     @Published var tasks: [TodoTask] = [] {
@@ -63,6 +66,51 @@ public final class MainViewModel: ObservableObject {
             }
         }
     }
+    @Published public var enableNotchLiveActivities: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(enableNotchLiveActivities, forKey: Self.enableLiveActivitiesDefaultsKey)
+            }
+            syncCalendarLeadWindow()
+            recomputeLiveActivityWings()
+        }
+    }
+    @Published public var showCollapsedNotchWings: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(showCollapsedNotchWings, forKey: Self.showCollapsedNotchWingsDefaultsKey)
+            }
+            recomputeLiveActivityWings()
+        }
+    }
+    @Published public var calendarLeadMinutes: Int {
+        didSet {
+            let clamped = max(0, calendarLeadMinutes)
+            if calendarLeadMinutes != clamped {
+                calendarLeadMinutes = clamped
+                return
+            }
+            if isSharedInstance {
+                UserDefaults.standard.set(calendarLeadMinutes, forKey: Self.calendarLeadMinutesDefaultsKey)
+            }
+            syncCalendarLeadWindow()
+            recomputeLiveActivityWings()
+        }
+    }
+    @Published public var autoApproveLiveActivityTools: Bool {
+        didSet {
+            if activePolicyGate.autoApproveLiveActivityTools != autoApproveLiveActivityTools {
+                activePolicyGate.autoApproveLiveActivityTools = autoApproveLiveActivityTools
+            }
+        }
+    }
+    @Published public private(set) var liveActivityWingWidth: CGFloat = 0
+    
+    public let focusTimerManager: FocusTimerManager
+    public let mediaPlaybackMonitor: MediaPlaybackMonitor
+    public let calendarCountdownMonitor: CalendarCountdownMonitor
+    public let fullscreenSpaceMonitor: FullscreenSpaceMonitor
+    private weak var observedPanelController: DynamicIslandPanelController?
     
     private var _orchestrator: AgentOrchestrator?
     private let injectedScreenContextConnector: ScreenContextConnector?
@@ -139,6 +187,30 @@ public final class MainViewModel: ObservableObject {
         )
     }
     
+    public convenience init(
+        focusTimerManager: FocusTimerManager?,
+        mediaPlaybackMonitor: MediaPlaybackMonitor?,
+        calendarCountdownMonitor: CalendarCountdownMonitor?,
+        fullscreenSpaceMonitor: FullscreenSpaceMonitor?,
+        panelController: DynamicIslandPanelController? = nil,
+        actionHandler: ActionHandler? = nil
+    ) {
+        self.init(
+            isShared: false,
+            orchestrator: nil,
+            screenContextConnector: nil,
+            appTracker: nil,
+            textInjector: nil,
+            dictationTransformService: nil,
+            actionHandler: actionHandler,
+            focusTimerManager: focusTimerManager,
+            mediaPlaybackMonitor: mediaPlaybackMonitor,
+            calendarCountdownMonitor: calendarCountdownMonitor,
+            fullscreenSpaceMonitor: fullscreenSpaceMonitor,
+            panelController: panelController
+        )
+    }
+    
     private init(
         isShared: Bool,
         orchestrator: AgentOrchestrator? = nil,
@@ -146,7 +218,12 @@ public final class MainViewModel: ObservableObject {
         appTracker: ActiveAppTracker? = nil,
         textInjector: (any TextInjectionProviding)? = nil,
         dictationTransformService: DictationTransformService? = nil,
-        actionHandler: ActionHandler? = nil
+        actionHandler: ActionHandler? = nil,
+        focusTimerManager: FocusTimerManager? = nil,
+        mediaPlaybackMonitor: MediaPlaybackMonitor? = nil,
+        calendarCountdownMonitor: CalendarCountdownMonitor? = nil,
+        fullscreenSpaceMonitor: FullscreenSpaceMonitor? = nil,
+        panelController: DynamicIslandPanelController? = nil
     ) {
         self.isSharedInstance = isShared
         self._orchestrator = orchestrator
@@ -154,6 +231,20 @@ public final class MainViewModel: ObservableObject {
         self.injectedTextInjector = textInjector
         self.injectedDictationTransformService = dictationTransformService
         self.injectedActionHandler = actionHandler
+        
+        if isShared {
+            self.focusTimerManager = focusTimerManager ?? .shared
+            self.mediaPlaybackMonitor = mediaPlaybackMonitor ?? .shared
+            self.calendarCountdownMonitor = calendarCountdownMonitor ?? .shared
+            self.fullscreenSpaceMonitor = fullscreenSpaceMonitor ?? .shared
+            self.observedPanelController = panelController ?? .shared
+        } else {
+            self.focusTimerManager = focusTimerManager ?? FocusTimerManager(playCompletionSound: false, observeSystemWake: false)
+            self.mediaPlaybackMonitor = mediaPlaybackMonitor ?? MediaPlaybackMonitor(observeSystem: false)
+            self.calendarCountdownMonitor = calendarCountdownMonitor ?? CalendarCountdownMonitor(observeSystem: false)
+            self.fullscreenSpaceMonitor = fullscreenSpaceMonitor ?? FullscreenSpaceMonitor(observeSystem: false)
+            self.observedPanelController = panelController
+        }
         
         let resolvedGate: SafetyPolicyGate
         if let actionHandler {
@@ -180,6 +271,25 @@ public final class MainViewModel: ObservableObject {
         
         self.activePolicyGate = resolvedGate
         self.autoApproveCursorDictation = resolvedGate.autoApproveCursorDictation
+        self.autoApproveLiveActivityTools = resolvedGate.autoApproveLiveActivityTools
+        
+        if UserDefaults.standard.object(forKey: Self.enableLiveActivitiesDefaultsKey) == nil {
+            self.enableNotchLiveActivities = true
+        } else {
+            self.enableNotchLiveActivities = UserDefaults.standard.bool(forKey: Self.enableLiveActivitiesDefaultsKey)
+        }
+        
+        if UserDefaults.standard.object(forKey: Self.showCollapsedNotchWingsDefaultsKey) == nil {
+            self.showCollapsedNotchWings = true
+        } else {
+            self.showCollapsedNotchWings = UserDefaults.standard.bool(forKey: Self.showCollapsedNotchWingsDefaultsKey)
+        }
+        
+        if let storedLead = UserDefaults.standard.object(forKey: Self.calendarLeadMinutesDefaultsKey) as? Int {
+            self.calendarLeadMinutes = max(0, storedLead)
+        } else {
+            self.calendarLeadMinutes = 15
+        }
         
         if UserDefaults.standard.object(forKey: Self.includeScreenContextDefaultsKey) == nil {
             self.includeScreenContextByDefault = true
@@ -196,8 +306,17 @@ public final class MainViewModel: ObservableObject {
             }
             .store(in: &cancellables)
         
+        resolvedGate.$autoApproveLiveActivityTools
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newValue in
+                guard let self, self.autoApproveLiveActivityTools != newValue else { return }
+                self.autoApproveLiveActivityTools = newValue
+            }
+            .store(in: &cancellables)
+        
         setupVoiceActivationEngine()
         setupSafetyGateVoiceBridge()
+        setupLiveActivitiesBindings()
         setupActiveAppObservation(isShared: isShared, orchestrator: orchestrator, appTracker: appTracker)
         refreshContextPermissions()
     }
@@ -284,6 +403,96 @@ public final class MainViewModel: ObservableObject {
         return granted
     }
     
+    /// Pure helper calculating symmetrical wing width per side from F4 preferences and active Live Activities.
+    public static func computeRequestedWingWidth(
+        enableNotchLiveActivities: Bool,
+        showCollapsedNotchWings: Bool,
+        hasActiveTimer: Bool,
+        hasActiveMedia: Bool,
+        hasUpcomingMeeting: Bool
+    ) -> CGFloat {
+        guard enableNotchLiveActivities, showCollapsedNotchWings else { return 0 }
+        guard hasActiveTimer || hasActiveMedia || hasUpcomingMeeting else { return 0 }
+        return 76
+    }
+    
+    /// Recomputes and applies the collapsed notch wing width based on active timer, media, and meeting state.
+    public func recomputeLiveActivityWings() {
+        let hasTimer = focusTimerManager.activeTimer != nil
+        let hasMedia = mediaPlaybackMonitor.nowPlaying?.isActive ?? false
+        let hasMeeting = calendarLeadMinutes > 0 && calendarCountdownMonitor.nextMeeting != nil
+        let width = Self.computeRequestedWingWidth(
+            enableNotchLiveActivities: enableNotchLiveActivities,
+            showCollapsedNotchWings: showCollapsedNotchWings,
+            hasActiveTimer: hasTimer,
+            hasActiveMedia: hasMedia,
+            hasUpcomingMeeting: hasMeeting
+        )
+        if abs(liveActivityWingWidth - width) > 0.5 {
+            liveActivityWingWidth = width
+        }
+        observedPanelController?.updateLiveActivityWings(requestedWidth: width)
+    }
+    
+    private func syncCalendarLeadWindow() {
+        let effectiveLead = enableNotchLiveActivities ? calendarLeadMinutes : 0
+        if calendarCountdownMonitor.leadMinutes != effectiveLead {
+            calendarCountdownMonitor.leadMinutes = effectiveLead
+        }
+    }
+    
+    private func setupLiveActivitiesBindings() {
+        syncCalendarLeadWindow()
+        recomputeLiveActivityWings()
+        
+        focusTimerManager.$activeTimer
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.recomputeLiveActivityWings()
+            }
+            .store(in: &cancellables)
+        
+        mediaPlaybackMonitor.$nowPlaying
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.recomputeLiveActivityWings()
+            }
+            .store(in: &cancellables)
+        
+        calendarCountdownMonitor.$nextMeeting
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.recomputeLiveActivityWings()
+            }
+            .store(in: &cancellables)
+        
+        if isSharedInstance {
+            focusTimerManager.onTimerCompleted = { completed in
+                let spoken = "\(completed.label) timer complete."
+                WakeAcknowledgementPlayer.shared.speakText(spoken)
+            }
+        }
+        
+        fullscreenSpaceMonitor.$isFullscreenActive
+            .receive(on: RunLoop.main)
+            .sink { [weak self] isFullscreen in
+                self?.observedPanelController?.updateFullscreenState(isFullscreen)
+            }
+            .store(in: &cancellables)
+        
+        activePolicyGate.$activeRequest
+            .receive(on: RunLoop.main)
+            .sink { [weak self] request in
+                guard let self, let panelController = self.observedPanelController else { return }
+                if request != nil {
+                    panelController.revealForUrgentPrompt()
+                } else if !panelController.isExpanded {
+                    panelController.reevaluateFullscreenVisibility()
+                }
+            }
+            .store(in: &cancellables)
+    }
+    
     private func setupVoiceActivationEngine() {
         if isSharedInstance {
             VoiceActivationEngine.shared.$state
@@ -291,9 +500,14 @@ public final class MainViewModel: ObservableObject {
                 .sink { [weak self] engineState in
                     guard let self else { return }
                     switch engineState {
+                    case .awake, .recording, .awaitingApproval:
+                        self.observedPanelController?.revealForUrgentPrompt()
                     case .listening, .muted, .error:
                         if self.status != .processing && self.captureMode != .assistantCommand {
                             self.captureMode = .assistantCommand
+                        }
+                        if let panelController = self.observedPanelController, !panelController.isExpanded {
+                            panelController.reevaluateFullscreenVisibility()
                         }
                     default:
                         break
@@ -316,7 +530,7 @@ public final class MainViewModel: ObservableObject {
         }
         SafetyPolicyGate.shared.onConfirmationPromptRequested = { [weak self] request in
             guard self != nil else { return }
-            DynamicIslandPanelController.shared.setExpanded(true)
+            DynamicIslandPanelController.shared.revealForUrgentPrompt()
             VoiceActivationEngine.shared.transition(to: .awaitingApproval)
             
             let spokenPrompt = "Confirmation needed: \(request.descriptionText). Say yes to confirm or no to cancel."

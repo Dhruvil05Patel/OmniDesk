@@ -67,6 +67,8 @@ public final class VoiceActivationEngine: ObservableObject {
     private var hasDetectedSpeech: Bool = false
     private var silenceTimer: Timer?
     private var wakeDetectionTimer: Timer?
+    private var consecutiveWakeHits: Int = 0
+    private var lastWakeActivationDate: Date = .distantPast
     
     // Callbacks
     public var onCommandCaptured: ((String) -> Void)?
@@ -96,6 +98,7 @@ public final class VoiceActivationEngine: ObservableObject {
         
         setupVoiceServiceBinding()
         setupLifecycleObservers()
+        voiceService.attachWakeRingBuffer(self.ringBuffer)
         
         if isWakeWordEnabled && !isMuted {
             startBackgroundWakeWordListening()
@@ -177,7 +180,7 @@ public final class VoiceActivationEngine: ObservableObject {
         
         // 2. Play instantaneous wake acknowledgement ("Yes boss")
         ackPlayer.playWakeAcknowledgement { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.state == .awake else { return }
             self.beginCommandRecording()
         }
     }
@@ -198,6 +201,10 @@ public final class VoiceActivationEngine: ObservableObject {
             return
         }
         
+        lastWakeActivationDate = Date()
+        consecutiveWakeHits = 0
+        ringBuffer.clear()
+        
         print("🎙️ Wake word detected: '\(keyword)' — expanding island and playing acknowledgement")
         
         // 1. Expand Resident Notch / Menu Bar Island
@@ -206,7 +213,7 @@ public final class VoiceActivationEngine: ObservableObject {
         
         // 2. Play instantaneous wake acknowledgement ("Yes boss")
         ackPlayer.playWakeAcknowledgement { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.state == .awake else { return }
             self.beginCommandRecording()
         }
     }
@@ -238,28 +245,66 @@ public final class VoiceActivationEngine: ObservableObject {
     
     private func startWakeDetectionTimer() {
         wakeDetectionTimer?.invalidate()
-        wakeDetectionTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        consecutiveWakeHits = 0
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: true) { [weak self] _ in
             self?.evaluateBackgroundAudioForWakeWord()
         }
+        timer.tolerance = 0.05
+        wakeDetectionTimer = timer
     }
     
     private func stopWakeDetectionTimer() {
         wakeDetectionTimer?.invalidate()
         wakeDetectionTimer = nil
+        consecutiveWakeHits = 0
     }
     
     public func evaluateBackgroundAudioForWakeWord() {
-        guard isWakeWordEnabled, !isMuted else { return }
-        guard state == .listening else { return }
-        guard !ackPlayer.isAudioOutputPlaying else { return }
-        guard SafetyPolicyGate.shared.activeRequest == nil else { return }
+        guard isWakeWordEnabled, !isMuted else {
+            consecutiveWakeHits = 0
+            return
+        }
+        guard state == .listening else {
+            consecutiveWakeHits = 0
+            return
+        }
+        guard !ackPlayer.isAudioOutputPlaying else {
+            consecutiveWakeHits = 0
+            return
+        }
+        guard SafetyPolicyGate.shared.activeRequest == nil else {
+            consecutiveWakeHits = 0
+            return
+        }
+        guard Date().timeIntervalSince(lastWakeActivationDate) >= 3.0 else {
+            return
+        }
         
-        // Read recent 1600 samples (100ms of 16kHz audio)
-        let samples = ringBuffer.readRecent(count: 1600)
-        guard samples.count >= 512 else { return }
+        // Zero-allocation gate aligned with ZipformerWakeWordDetector threshold (0.015) over contiguous 200ms window
+        guard ringBuffer.currentCount >= 512 else {
+            consecutiveWakeHits = 0
+            return
+        }
+        guard ringBuffer.rawRMS(windowSamples: 3200) > 0.015 else {
+            consecutiveWakeHits = 0
+            return
+        }
+        
+        // Read overlapping 3200 samples (200ms at 16kHz) so crisp wake words cannot fall in timer gaps
+        let samples = ringBuffer.readRecent(count: 3200)
+        guard samples.count >= 512 else {
+            consecutiveWakeHits = 0
+            return
+        }
         
         if let result = wakeDetector.process(samples: samples) {
-            triggerWakeWordActivation(keyword: result.keyword)
+            consecutiveWakeHits += 1
+            if consecutiveWakeHits >= 2 {
+                consecutiveWakeHits = 0
+                triggerWakeWordActivation(keyword: result.keyword)
+            }
+        } else {
+            consecutiveWakeHits = 0
         }
     }
     
@@ -324,11 +369,13 @@ public final class VoiceActivationEngine: ObservableObject {
         // Start speech dictation via VoiceService
         voiceService.startRecording()
         
-        // Start 100ms cadence timer for end-of-speech silence detection on RunLoop.main
+        // Start 150ms cadence timer for end-of-speech silence detection on RunLoop.main
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
             self?.checkRecordingTimeout()
         }
+        timer.tolerance = 0.04
+        silenceTimer = timer
     }
     
     internal func evaluateSpeechEnergy(level: Float) {

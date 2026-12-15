@@ -23,16 +23,32 @@ private final class TapBridge: @unchecked Sendable {
     private var lock = os_unfair_lock()
     private var isListening: Bool = false
     private var isRecording: Bool = false
+    private var isWakeWordStreaming: Bool = false
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var wakeRingBuffer: AudioRingBuffer?
+    private var resampleScratch: [Float] = []
     let commandAccumulator: CommandAudioAccumulator
     
     init(commandAccumulator: CommandAudioAccumulator) {
         self.commandAccumulator = commandAccumulator
+        self.resampleScratch.reserveCapacity(1024)
+    }
+    
+    func setRingBuffer(_ buffer: AudioRingBuffer) {
+        os_unfair_lock_lock(&lock)
+        wakeRingBuffer = buffer
+        os_unfair_lock_unlock(&lock)
     }
     
     func setListening(_ listening: Bool) {
         os_unfair_lock_lock(&lock)
         isListening = listening
+        os_unfair_lock_unlock(&lock)
+    }
+    
+    func setWakeWordStreaming(_ streaming: Bool) {
+        os_unfair_lock_lock(&lock)
+        isWakeWordStreaming = streaming
         os_unfair_lock_unlock(&lock)
     }
     
@@ -62,6 +78,7 @@ private final class TapBridge: @unchecked Sendable {
         os_unfair_lock_lock(&lock)
         let listening = isListening
         let recording = isRecording
+        let wakeStreaming = isWakeWordStreaming
         let request = recognitionRequest
         os_unfair_lock_unlock(&lock)
         
@@ -69,17 +86,36 @@ private final class TapBridge: @unchecked Sendable {
         
         if recording {
             request?.append(buffer)
-            commandAccumulator.append(buffer: buffer)
         }
         
+        guard recording || wakeStreaming else { return }
+        
         let hwRate = buffer.format.sampleRate > 0 ? buffer.format.sampleRate : fallbackSampleRate
-        let resampled16k = commandAccumulator.resampleToTarget(
+        os_unfair_lock_lock(&lock)
+        let ringBuffer = wakeRingBuffer
+        commandAccumulator.resample(
             rawPtr: channelData,
             count: Int(buffer.frameLength),
             from: hwRate,
-            to: 16000.0
+            to: 16000.0,
+            into: &resampleScratch
         )
-        VoiceActivationEngine.shared.ringBuffer.append(samples: resampled16k)
+        let resampledCount = resampleScratch.count
+        if recording && resampledCount > 0 {
+            resampleScratch.withUnsafeBufferPointer { ptr in
+                if let base = ptr.baseAddress {
+                    commandAccumulator.appendResampled(samples: base, count: resampledCount)
+                }
+            }
+        }
+        if let ringBuffer, resampledCount > 0 {
+            resampleScratch.withUnsafeBufferPointer { ptr in
+                if let base = ptr.baseAddress {
+                    ringBuffer.append(samples: base, count: resampledCount)
+                }
+            }
+        }
+        os_unfair_lock_unlock(&lock)
     }
 }
 
@@ -100,6 +136,14 @@ class VoiceService: ObservableObject {
     private var latestTranscript: String = ""
     private var isTapInstalled: Bool = false
     private var isTransitioning: Bool = false
+    private var isMixerConnectedForAEC: Bool = false
+    private weak var attachedRingBuffer: AudioRingBuffer?
+    private var wantsIdleListening: Bool = false
+    
+    public func attachWakeRingBuffer(_ buffer: AudioRingBuffer) {
+        attachedRingBuffer = buffer
+        tapBridge.setRingBuffer(buffer)
+    }
     private var isListening: Bool = false {
         didSet {
             tapBridge.setListening(isListening)
@@ -133,11 +177,13 @@ class VoiceService: ObservableObject {
     /// Starts low-power background microphone capture feeding the shared AudioRingBuffer for wake-word detection.
     /// Runs strictly on-device without allocating an SFSpeechAudioBufferRecognitionRequest.
     func startIdleListening() {
+        wantsIdleListening = true
         guard !isTransitioning else { return }
         guard state != .recording else { return }
         if isTapInstalled && audioEngine.isRunning {
             self.state = .idleListening
             self.isListening = true
+            tapBridge.setWakeWordStreaming(true)
             return
         }
         
@@ -145,9 +191,10 @@ class VoiceService: ObservableObject {
         
         if #available(macOS 14.0, *) {
             AVAudioApplication.requestRecordPermission { [weak self] granted in
-                Task { @MainActor [weak self] in
+                DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
                     self.isTransitioning = false
+                    guard self.wantsIdleListening, self.state != .recording else { return }
                     if granted {
                         self.beginAudioEngineIdleListening()
                     } else {
@@ -157,6 +204,7 @@ class VoiceService: ObservableObject {
             }
         } else {
             isTransitioning = false
+            guard wantsIdleListening else { return }
             beginAudioEngineIdleListening()
         }
     }
@@ -173,13 +221,17 @@ class VoiceService: ObservableObject {
             if inputNode.isVoiceProcessingEnabled != enabled {
                 try inputNode.setVoiceProcessingEnabled(enabled)
             }
+            let mixer = audioEngine.mainMixerNode
             if enabled && inputNode.isVoiceProcessingEnabled {
                 // Connect a silent zero-volume mixer -> outputNode so VoiceProcessingIO downlink receives valid sample timestamps
-                let mixer = audioEngine.mainMixerNode
                 mixer.outputVolume = 0.0
-                audioEngine.connect(mixer, to: audioEngine.outputNode, format: nil)
-            } else {
-                audioEngine.disconnectNodeOutput(audioEngine.mainMixerNode)
+                if !isMixerConnectedForAEC {
+                    audioEngine.connect(mixer, to: audioEngine.outputNode, format: nil)
+                    isMixerConnectedForAEC = true
+                }
+            } else if isMixerConnectedForAEC || !audioEngine.outputConnectionPoints(for: mixer, outputBus: 0).isEmpty {
+                audioEngine.disconnectNodeOutput(mixer)
+                isMixerConnectedForAEC = false
             }
         } catch {
             // Some aggregate or virtual CoreAudio drivers do not support VoiceProcessingIO
@@ -209,6 +261,7 @@ class VoiceService: ObservableObject {
         if isTapInstalled && audioEngine.isRunning {
             self.state = .idleListening
             self.isListening = true
+            tapBridge.setWakeWordStreaming(true)
             tapBridge.setRecording(false, request: nil)
             return
         }
@@ -217,6 +270,7 @@ class VoiceService: ObservableObject {
     
     /// Stops idle background listening completely, releasing the CoreAudio input tap.
     func stopIdleListening() {
+        wantsIdleListening = false
         guard state == .idleListening || (isTapInstalled && state != .recording) else { return }
         teardownAudioEngineToIdle()
     }
@@ -244,7 +298,7 @@ class VoiceService: ObservableObject {
         
         // Request Speech Recognition Authorization
         SFSpeechRecognizer.requestAuthorization { [weak self] speechStatus in
-            Task { @MainActor [weak self] in
+            DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.isTransitioning = false
                 
@@ -267,7 +321,7 @@ class VoiceService: ObservableObject {
     private func requestMicrophoneAndRecord() {
         if #available(macOS 14.0, *) {
             AVAudioApplication.requestRecordPermission { [weak self] granted in
-                Task { @MainActor [weak self] in
+                DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
                     if granted {
                         self.beginAudioEngineRecording()
@@ -306,7 +360,7 @@ class VoiceService: ObservableObject {
             recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
                 let formatted = result?.bestTranscription.formattedString
                 let isFinal = result?.isFinal ?? false
-                Task { @MainActor [weak self] in
+                DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
                     if let formatted = formatted, !formatted.isEmpty {
                         self.latestTranscript = formatted
@@ -326,6 +380,7 @@ class VoiceService: ObservableObject {
         if isTapInstalled && audioEngine.isRunning {
             self.state = .recording
             self.isListening = true
+            tapBridge.setWakeWordStreaming(VoiceActivationEngine.shared.isWakeWordEnabled && !VoiceActivationEngine.shared.isMuted)
             tapBridge.setRecording(true, request: self.recognitionRequest)
             startLevelPolling()
             return
@@ -336,12 +391,12 @@ class VoiceService: ObservableObject {
     
     private func prepareAndStartEngine(targetState: VoiceState) {
         let inputNode = audioEngine.inputNode
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
         if isTapInstalled {
             inputNode.removeTap(onBus: 0)
             isTapInstalled = false
-        }
-        if audioEngine.isRunning {
-            audioEngine.stop()
         }
         
         configureVoiceProcessingAEC(inputNode: inputNode)
@@ -355,6 +410,7 @@ class VoiceService: ObservableObject {
         }
         
         self.isListening = true
+        tapBridge.setWakeWordStreaming(targetState == .idleListening || (VoiceActivationEngine.shared.isWakeWordEnabled && !VoiceActivationEngine.shared.isMuted))
         tapBridge.setRecording(targetState == .recording, request: targetState == .recording ? self.recognitionRequest : nil)
         
         let fallbackRate = recordingFormat.sampleRate
@@ -387,11 +443,13 @@ class VoiceService: ObservableObject {
     
     private func startLevelPolling() {
         levelTimer?.invalidate()
-        levelTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
             guard let self = self, self.state == .recording else { return }
-            let currentLevel = VoiceActivationEngine.shared.ringBuffer.currentRMS(windowSamples: 1024)
+            let currentLevel = (attachedRingBuffer ?? VoiceActivationEngine.shared.ringBuffer).currentRMS(windowSamples: 1024)
             self.audioLevel = currentLevel
         }
+        timer.tolerance = 0.015
+        levelTimer = timer
     }
     
     private func stopLevelPolling() {
@@ -408,13 +466,15 @@ class VoiceService: ObservableObject {
     }
     
     private func releaseInputEngine() {
+        self.wantsIdleListening = false
         self.isListening = false
+        tapBridge.setWakeWordStreaming(false)
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
         if isTapInstalled {
             audioEngine.inputNode.removeTap(onBus: 0)
             isTapInstalled = false
-        }
-        if audioEngine.isRunning {
-            audioEngine.stop()
         }
         self.state = .idle
     }
@@ -445,6 +505,7 @@ class VoiceService: ObservableObject {
         if VoiceActivationEngine.shared.isWakeWordEnabled && !VoiceActivationEngine.shared.isMuted {
             self.state = .idleListening
             self.isListening = true
+            tapBridge.setWakeWordStreaming(true)
         } else {
             releaseInputEngine()
         }
@@ -490,6 +551,7 @@ class VoiceService: ObservableObject {
         if VoiceActivationEngine.shared.isWakeWordEnabled && !VoiceActivationEngine.shared.isMuted {
             self.state = .idleListening
             self.isListening = true
+            tapBridge.setWakeWordStreaming(true)
             return
         }
         

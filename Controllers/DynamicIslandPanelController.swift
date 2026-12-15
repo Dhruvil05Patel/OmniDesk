@@ -117,7 +117,8 @@ final class DynamicIslandPanel: NSPanel {
 @MainActor
 public final class DynamicIslandPanelController: NSObject, ObservableObject, NSWindowDelegate {
     
-    public static let shared = DynamicIslandPanelController()
+    public static let shared = DynamicIslandPanelController(isShared: true)
+    public static let fullscreenBehaviorDefaultsKey = "omni_fullscreen_behavior"
     
     @Published public private(set) var isExpanded: Bool = false
     @Published public private(set) var expansionReason: IslandExpansionReason = .collapsed
@@ -125,21 +126,49 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     @Published public private(set) var activeNotchRect: NSRect = .zero
     @Published public private(set) var expandedContentHeight: CGFloat = 176
     @Published public private(set) var expandedContentWidth: CGFloat = 460
+    @Published public private(set) var collapsedContentSize: NSSize = NSSize(width: 180, height: 32)
     @Published public private(set) var isCommandInputActive: Bool = false
     @Published public private(set) var isCursorInsideNotch: Bool = false
+    @Published public private(set) var collapsedWingWidth: CGFloat = 0
+    @Published public var fullscreenBehavior: FullscreenBehaviorMode {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(fullscreenBehavior.rawValue, forKey: Self.fullscreenBehaviorDefaultsKey)
+            }
+            applyFullscreenVisibility()
+        }
+    }
+    @Published public private(set) var isFullscreenSpaceActive: Bool = false
+    @Published public private(set) var isHiddenForFullscreen: Bool = false
     
+    private let isSharedInstance: Bool
+    private var allowTemporarilyInFullscreen: Bool = false
     private var panel: DynamicIslandPanel?
     private var cancellables = Set<AnyCancellable>()
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var hoverExpandWorkItem: DispatchWorkItem?
     private var hoverCollapseWorkItem: DispatchWorkItem?
+    private var collapseFinalizeWorkItem: DispatchWorkItem?
+    private var heightShrinkFinalizeWorkItem: DispatchWorkItem?
+    private var wingShrinkFinalizeWorkItem: DispatchWorkItem?
     
     internal var activePanel: NSPanel? {
         panel
     }
     
-    public override init() {
+    public convenience override init() {
+        self.init(isShared: false)
+    }
+    
+    private init(isShared: Bool) {
+        self.isSharedInstance = isShared
+        if let rawBehavior = UserDefaults.standard.string(forKey: Self.fullscreenBehaviorDefaultsKey),
+           let parsedBehavior = FullscreenBehaviorMode(rawValue: rawBehavior) {
+            self.fullscreenBehavior = parsedBehavior
+        } else {
+            self.fullscreenBehavior = .autoHide
+        }
         super.init()
         setupNotifications()
     }
@@ -154,7 +183,8 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             self.activeNotchRect = rect
         }
         
-        let initialSize = targetCollapsedSize(on: targetScreen)
+        let initialSize = effectiveCollapsedSize(on: targetScreen)
+        self.collapsedContentSize = initialSize
         let initialRect = calculateFrame(width: initialSize.width, height: initialSize.height, on: targetScreen)
         
         let panel = DynamicIslandPanel(contentRect: initialRect)
@@ -162,22 +192,37 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         
         let containerView = DynamicIslandContainerView(controller: self)
         let hostingView = InteractiveIslandHostingView(rootView: containerView)
+        if #available(macOS 13.0, *) {
+            // Prevent NSHostingView intrinsic/min/max constraints from vertically centering or clipping tall SwiftUI bodies.
+            hostingView.sizingOptions = []
+        }
+        hostingView.autoresizingMask = [.width, .height]
         hostingView.onHoverStateChanged = { [weak self] inside in
-            Task { @MainActor [weak self] in
-                self?.handleTrackingHover(inside: inside)
-            }
+            self?.handleTrackingHover(inside: inside)
         }
         panel.contentView = hostingView
         
         self.panel = panel
         repositionPanel(animated: false)
-        panel.orderFrontRegardless()
+        if isFullscreenSpaceActive
+            && fullscreenBehavior == .autoHide
+            && !allowTemporarilyInFullscreen
+            && !(isExpanded && expansionReason == .pinned)
+            && !shouldRemainExpanded {
+            isHiddenForFullscreen = true
+            panel.orderOut(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
         installMouseMonitors()
     }
     
     public func stop() {
         hoverExpandWorkItem?.cancel()
         hoverCollapseWorkItem?.cancel()
+        collapseFinalizeWorkItem?.cancel()
+        heightShrinkFinalizeWorkItem?.cancel()
+        wingShrinkFinalizeWorkItem?.cancel()
         if let globalMouseMonitor {
             NSEvent.removeMonitor(globalMouseMonitor)
             self.globalMouseMonitor = nil
@@ -200,22 +245,42 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         hoverExpandWorkItem?.cancel()
         hoverCollapseWorkItem?.cancel()
         
+        if expanded && reason == .hover && isFullscreenSpaceActive && fullscreenBehavior != .alwaysShow {
+            return
+        }
+        
+        if expanded && reason == .pinned && isFullscreenSpaceActive && fullscreenBehavior == .autoHide {
+            allowTemporarilyInFullscreen = true
+            isHiddenForFullscreen = false
+        } else if !expanded {
+            allowTemporarilyInFullscreen = false
+        }
+        
         guard isExpanded != expanded else {
             if expanded && reason == .pinned {
                 expansionReason = .pinned
-                panel?.makeKeyAndOrderFront(nil)
                 if !NSApp.isActive {
                     NSApp.activate(ignoringOtherApps: true)
                 }
+                panel?.makeKeyAndOrderFront(nil)
+            } else if !expanded {
+                applyFullscreenVisibility()
             }
             return
         }
         
         isExpanded = expanded
         expansionReason = expanded ? reason : .collapsed
-        repositionPanel(animated: true)
+        let shouldHideAfterCollapse = !expanded
+            && isFullscreenSpaceActive
+            && fullscreenBehavior == .autoHide
+            && !shouldRemainExpanded
         
         if expanded {
+            collapseFinalizeWorkItem?.cancel()
+            collapseFinalizeWorkItem = nil
+            // Resize transparent panel once immediately so SwiftUI drives 120Hz GPU morph without NSWindow resize stutter
+            repositionPanel(animated: false)
             if reason == .pinned {
                 if !NSApp.isActive {
                     NSApp.activate(ignoringOtherApps: true)
@@ -224,6 +289,107 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             } else {
                 // Pop out visibly without stealing keyboard focus from active user apps until clicked
                 panel?.orderFrontRegardless()
+            }
+        } else if shouldHideAfterCollapse {
+            collapseFinalizeWorkItem?.cancel()
+            collapseFinalizeWorkItem = nil
+            repositionPanel(animated: false)
+            isHiddenForFullscreen = true
+            panel?.orderOut(nil)
+        } else if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || panel == nil {
+            collapseFinalizeWorkItem?.cancel()
+            collapseFinalizeWorkItem = nil
+            repositionPanel(animated: false)
+        } else {
+            // Allow SwiftUI's top-anchored collapse morph to complete inside the clear panel before shrinking frame
+            collapseFinalizeWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.collapseFinalizeWorkItem = nil
+                guard !self.isExpanded else { return }
+                self.repositionPanel(animated: false)
+            }
+            collapseFinalizeWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+        }
+    }
+    
+    /// Temporarily overrides fullscreen auto-hide when summoned by voice wake, hotkeys, or confirmation prompts.
+    public func revealForUrgentPrompt() {
+        if isFullscreenSpaceActive && fullscreenBehavior == .autoHide {
+            allowTemporarilyInFullscreen = true
+            isHiddenForFullscreen = false
+        }
+        setExpanded(true, reason: .pinned)
+    }
+    
+    /// Updates fullscreen Space detection state and applies the active `FullscreenBehaviorMode`.
+    public func updateFullscreenState(_ isFullscreen: Bool) {
+        isFullscreenSpaceActive = isFullscreen
+        applyFullscreenVisibility()
+    }
+    
+    /// Re-evaluates whether the panel should be hidden under the current fullscreen behavior and expansion state.
+    public func reevaluateFullscreenVisibility() {
+        applyFullscreenVisibility()
+    }
+    
+    private func applyFullscreenVisibility() {
+        guard isFullscreenSpaceActive else {
+            allowTemporarilyInFullscreen = false
+            if isHiddenForFullscreen {
+                isHiddenForFullscreen = false
+                repositionPanel(animated: false)
+                panel?.orderFrontRegardless()
+            }
+            return
+        }
+        
+        switch fullscreenBehavior {
+        case .alwaysShow:
+            allowTemporarilyInFullscreen = false
+            if isHiddenForFullscreen {
+                isHiddenForFullscreen = false
+                repositionPanel(animated: false)
+                panel?.orderFrontRegardless()
+            }
+            
+        case .suppressHoverOnly:
+            allowTemporarilyInFullscreen = false
+            cancelHoverExpansion()
+            if isExpanded && expansionReason == .hover && !shouldRemainExpanded {
+                isExpanded = false
+                expansionReason = .collapsed
+                repositionPanel(animated: false)
+            }
+            if isHiddenForFullscreen {
+                isHiddenForFullscreen = false
+                repositionPanel(animated: false)
+                panel?.orderFrontRegardless()
+            }
+            
+        case .autoHide:
+            let isPinnedOrUrgent = allowTemporarilyInFullscreen
+                || (isExpanded && expansionReason == .pinned)
+                || shouldRemainExpanded
+            if isPinnedOrUrgent {
+                if isHiddenForFullscreen {
+                    isHiddenForFullscreen = false
+                    repositionPanel(animated: false)
+                    panel?.orderFrontRegardless()
+                }
+            } else {
+                cancelHoverExpansion()
+                cancelHoverCollapse()
+                if isExpanded {
+                    isExpanded = false
+                    expansionReason = .collapsed
+                    repositionPanel(animated: false)
+                }
+                if !isHiddenForFullscreen {
+                    isHiddenForFullscreen = true
+                    panel?.orderOut(nil)
+                }
             }
         }
     }
@@ -264,7 +430,7 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     /// Computes the notch-anchored expanded panel frame for a given screen.
     public func expandedWindowFrame(on screen: NSScreen) -> NSRect {
         let hasNotch = screen.hasHardwareNotch
-        let expandedW: CGFloat = hasNotch ? max(480, (screen.notchRect?.width ?? 180) + 280) : 460
+        let expandedW: CGFloat = hasNotch ? max(508, (screen.notchRect?.width ?? 180) + 320) : 480
         let clampedHeight = min(
             max(expandedContentHeight, Self.minExpandedContentHeight),
             maxExpandedContentHeight(on: screen)
@@ -273,16 +439,35 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     }
 
     /// Dynamically adjusts expanded panel height to match SwiftUI content bounds and avoid dead transparent hit areas.
-    public func updateExpandedHeight(_ height: CGFloat) {
+    public func updateExpandedHeight(_ height: CGFloat, deferShrink: Bool = false) {
         let clamped = min(max(ceil(height), Self.minExpandedContentHeight), maxExpandedContentHeight)
         guard abs(clamped - expandedContentHeight) > 2 else { return }
+        let isShrinking = clamped < expandedContentHeight
         expandedContentHeight = clamped
-        if isExpanded {
+        guard isExpanded else { return }
+
+        if isShrinking && deferShrink && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            heightShrinkFinalizeWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.heightShrinkFinalizeWorkItem = nil
+                guard self.isExpanded else { return }
+                self.repositionPanel(animated: false)
+            }
+            heightShrinkFinalizeWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+        } else {
             repositionPanel(animated: false)
         }
     }
     
     public func repositionPanel(animated: Bool = true) {
+        collapseFinalizeWorkItem?.cancel()
+        collapseFinalizeWorkItem = nil
+        heightShrinkFinalizeWorkItem?.cancel()
+        heightShrinkFinalizeWorkItem = nil
+        wingShrinkFinalizeWorkItem?.cancel()
+        wingShrinkFinalizeWorkItem = nil
         guard let panel = panel else { return }
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let hasNotch = screen.hasHardwareNotch
@@ -295,7 +480,10 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             self.activeNotchRect = nextNotchRect
         }
         
-        let collapsedSize = targetCollapsedSize(on: screen)
+        let collapsedSize = effectiveCollapsedSize(on: screen)
+        if collapsedContentSize != collapsedSize {
+            collapsedContentSize = collapsedSize
+        }
         let expandedRect = expandedWindowFrame(on: screen)
         if abs(expandedContentWidth - expandedRect.width) > 1 {
             expandedContentWidth = expandedRect.width
@@ -304,14 +492,63 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             ? expandedRect
             : calculateFrame(width: collapsedSize.width, height: collapsedSize.height, on: screen)
         
-        if animated {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.24
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                panel.animator().setFrame(targetRect, display: true)
-            }
-        } else {
+        if panel.frame != targetRect {
+            // Single-step frame update lets Metal/CoreAnimation animate SwiftUI smoothly at 120Hz without AppKit frame-stepping
             panel.setFrame(targetRect, display: true)
+        }
+    }
+    
+    /// Clamps requested symmetrical Live Activity wing width safely inside `NSScreen` auxiliary areas.
+    public func clampedWingWidth(requested: CGFloat, on screen: NSScreen) -> CGFloat {
+        guard requested > 0 else { return 0 }
+        if #available(macOS 12.0, *),
+           let left = screen.auxiliaryTopLeftArea,
+           let right = screen.auxiliaryTopRightArea {
+            let minAuxWidth = min(left.width, right.width)
+            guard minAuxWidth > 0 else { return 0 }
+            let maxSafeSide = floor(minAuxWidth * 0.35)
+            return min(requested, min(82, max(28, maxSafeSide)))
+        }
+        let maxSafeSide = floor(screen.frame.width * 0.14)
+        return min(requested, min(82, max(28, maxSafeSide)))
+    }
+    
+    /// Computes collapsed panel size including symmetrical hardware-notch wings or compact non-notch active width.
+    public func effectiveCollapsedSize(on screen: NSScreen) -> NSSize {
+        let base = targetCollapsedSize(on: screen)
+        let wing = clampedWingWidth(requested: collapsedWingWidth, on: screen)
+        guard wing > 0 else { return base }
+        if screen.hasHardwareNotch {
+            return NSSize(width: base.width + (wing * 2), height: base.height)
+        } else {
+            return NSSize(width: base.width + wing, height: base.height)
+        }
+    }
+    
+    /// Updates the requested collapsed Live Activity wing width and resizes the collapsed notch pill cleanly.
+    public func updateLiveActivityWings(requestedWidth: CGFloat) {
+        let normalized = max(0, requestedWidth)
+        let targetScreen = NSScreen.main ?? NSScreen.screens.first
+        let resolved = targetScreen.map { clampedWingWidth(requested: normalized, on: $0) } ?? min(82, normalized)
+        guard abs(collapsedWingWidth - resolved) > 0.5 else { return }
+        let isShrinkingWing = resolved < collapsedWingWidth
+        collapsedWingWidth = resolved
+        if let targetScreen {
+            collapsedContentSize = effectiveCollapsedSize(on: targetScreen)
+        }
+        guard !isExpanded && collapseFinalizeWorkItem == nil else { return }
+        if isShrinkingWing && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            wingShrinkFinalizeWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.wingShrinkFinalizeWorkItem = nil
+                guard !self.isExpanded && self.collapseFinalizeWorkItem == nil else { return }
+                self.repositionPanel(animated: false)
+            }
+            wingShrinkFinalizeWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
+        } else {
+            repositionPanel(animated: false)
         }
     }
     
@@ -338,26 +575,71 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     
     // MARK: - Global & Local Hover Pop-Out Logic
     
+    private var lastPointerEvalTime: CFTimeInterval = 0
+    
     private func installMouseMonitors() {
         if globalMouseMonitor == nil {
             globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.evaluatePointerLocation(NSEvent.mouseLocation)
-                }
+                self?.handleMonitoredPointerEvent()
             }
         }
         if localMouseMonitor == nil {
             localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-                Task { @MainActor [weak self] in
-                    self?.evaluatePointerLocation(NSEvent.mouseLocation)
-                }
+                self?.handleMonitoredPointerEvent()
                 return event
             }
         }
     }
     
+    private nonisolated func handleMonitoredPointerEvent() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.evaluatePointerLocationIfRelevant()
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.evaluatePointerLocationIfRelevant()
+            }
+        }
+    }
+    
+    private func evaluatePointerLocationIfRelevant() {
+        guard let panel = panel else { return }
+        if !isExpanded && (isHiddenForFullscreen || (isFullscreenSpaceActive && fullscreenBehavior != .alwaysShow)) {
+            return
+        }
+        let location = NSEvent.mouseLocation
+        if !isExpanded && !isCursorInsideNotch {
+            let triggerAnchor: NSRect
+            if collapseFinalizeWorkItem != nil, let activeScreen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first {
+                let collapsedSize = effectiveCollapsedSize(on: activeScreen)
+                triggerAnchor = calculateFrame(width: collapsedSize.width, height: collapsedSize.height, on: activeScreen)
+            } else {
+                triggerAnchor = panel.frame
+            }
+            if location.y < triggerAnchor.minY - 24 || location.x < triggerAnchor.minX - 28 || location.x > triggerAnchor.maxX + 28 {
+                return
+            }
+        }
+        if isExpanded && isCursorInsideNotch {
+            let now = CFAbsoluteTimeGetCurrent()
+            if (now - lastPointerEvalTime) < 0.04 {
+                return
+            }
+            lastPointerEvalTime = now
+        } else {
+            lastPointerEvalTime = CFAbsoluteTimeGetCurrent()
+        }
+        evaluatePointerLocation(location)
+    }
+    
     private func handleTrackingHover(inside: Bool) {
         if inside {
+            guard !(isFullscreenSpaceActive && fullscreenBehavior != .alwaysShow) else {
+                isCursorInsideNotch = false
+                cancelHoverExpansion()
+                return
+            }
             isCursorInsideNotch = true
             cancelHoverCollapse()
             if !isExpanded {
@@ -374,8 +656,18 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         guard let activeScreen = screen else { return }
         
         if !isExpanded {
-            // Extend trigger rect right up to screen.maxY so moving cursor into hardware camera notch always fires
-            var triggerRect = panel.frame.insetBy(dx: -12, dy: -6)
+            if isHiddenForFullscreen || (isFullscreenSpaceActive && fullscreenBehavior != .alwaysShow) {
+                isCursorInsideNotch = false
+                cancelHoverExpansion()
+                return
+            }
+            // Extend trigger rect right up to screen.maxY so moving cursor into hardware camera notch always fires.
+            // During collapse morph, evaluate against collapsed notch bounds rather than the temporarily wider clear panel.
+            let collapsedSize = effectiveCollapsedSize(on: activeScreen)
+            let baseTriggerFrame = collapseFinalizeWorkItem != nil
+                ? calculateFrame(width: collapsedSize.width, height: collapsedSize.height, on: activeScreen)
+                : panel.frame
+            var triggerRect = baseTriggerFrame.insetBy(dx: -12, dy: -6)
             let topGap = max(0, activeScreen.frame.maxY - triggerRect.maxY)
             triggerRect.size.height += topGap + 4
             

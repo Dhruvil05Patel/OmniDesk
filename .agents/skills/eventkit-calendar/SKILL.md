@@ -74,4 +74,10 @@ When calculating open time slots of duration $T$ between $H_{start}$ and $H_{end
 3. Merge overlapping or contiguous busy intervals.
 4. Scan gaps between merged busy intervals; collect all gaps where `duration >= slotDuration`.
 
+## 4. Passive Live Countdown Monitoring (No Unprompted TCC Dialogs)
+When building notch countdowns or background meeting monitors:
+- Check `EKEventStore.authorizationStatus(for: .event)` **read-only** first (`.fullAccess` or `.authorized`) and exit immediately if `.notDetermined` or `.denied` — never invoke `requestFullAccessToEvents` passively at launch or on a background timer.
+- Subscribe to `NSNotification.Name.EKEventStoreChanged` (`NotificationCenter.default`) instead of aggressive polling.
+- Filter out `event.isAllDay` events and validate extracted meeting URLs strictly against `https` scheme before offering 1-click Join actions.
+
 For full implementation details, see [EventKit API Guide](references/eventkit-guide.md).
