@@ -7,6 +7,7 @@
 
 import Foundation
 import AppKit
+import CoreGraphics
 import Combine
 
 /// Observes `NSWorkspace.didActivateApplicationNotification` to remember the most recent
@@ -35,7 +36,11 @@ public final class ActiveAppTracker: ObservableObject {
         
         if seedFromFrontmost && initialApp == nil {
             if let frontmost = NSWorkspace.shared.frontmostApplication {
-                recordRunningApplication(frontmost)
+                _ = recordRunningApplication(frontmost)
+            }
+            if lastExternalApp == nil,
+               let visibleFallback = Self.topVisibleExternalWindowSnapshot(excludingBundleId: ownBundleIdentifier) {
+                lastExternalApp = visibleFallback
             }
         }
         
@@ -105,6 +110,54 @@ public final class ActiveAppTracker: ObservableObject {
             pid: app.processIdentifier
         )
         return recordActivatedSnapshot(snapshot)
+    }
+    
+    /// Finds the topmost visible external regular application window using CoreGraphics window z-order.
+    public nonisolated static func topVisibleExternalWindowSnapshot(
+        excludingBundleId: String? = Bundle.main.bundleIdentifier
+    ) -> ActiveAppSnapshot? {
+        let runningApps = NSWorkspace.shared.runningApplications
+        var appsByPID: [pid_t: NSRunningApplication] = [:]
+        for app in runningApps {
+            appsByPID[app.processIdentifier] = app
+        }
+        
+        if let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            for info in windowList {
+                guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                      let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid > 0,
+                      let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                      let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                      bounds.width >= 100, bounds.height >= 80,
+                      let app = appsByPID[pid],
+                      app.activationPolicy == .regular,
+                      !app.isHidden,
+                      !app.isTerminated else {
+                    continue
+                }
+                if let own = excludingBundleId, app.bundleIdentifier == own {
+                    continue
+                }
+                let name = (app.localizedName ?? (info[kCGWindowOwnerName as String] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                return ActiveAppSnapshot(appName: name, bundleIdentifier: app.bundleIdentifier, pid: pid)
+            }
+        }
+        
+        if let fallback = runningApps.first(where: { app in
+            guard app.activationPolicy == .regular, !app.isHidden, !app.isTerminated else { return false }
+            if let own = excludingBundleId, app.bundleIdentifier == own { return false }
+            return !(app.localizedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) {
+            return ActiveAppSnapshot(
+                appName: fallback.localizedName ?? "App",
+                bundleIdentifier: fallback.bundleIdentifier,
+                pid: fallback.processIdentifier
+            )
+        }
+        
+        return nil
     }
     
     /// Processes an `NSWorkspace.didActivateApplicationNotification` directly (useful for unit testing).

@@ -224,11 +224,30 @@ public struct DynamicIslandContainerView: View {
         }
     }
     
+    private var isCursorDictating: Bool {
+        if case .cursorDictation = viewModel.captureMode {
+            return true
+        }
+        return false
+    }
+    
+    private var cursorDictationTargetAppName: String? {
+        if case .cursorDictation(_, let targetApp) = viewModel.captureMode {
+            let trimmed = targetApp?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let trimmed, !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+    
     private var collapsedCompactText: String {
         if activationEngine.isMuted {
             return "Muted"
         } else if case .error = activationEngine.state {
             return "Mic Error"
+        } else if isCursorDictating {
+            return "Dictating..."
         } else if activationEngine.state == .awake {
             return "Yes Boss"
         } else if isVoiceRecording {
@@ -268,6 +287,10 @@ public struct DynamicIslandContainerView: View {
                 }
             }
             .frame(height: 12)
+        } else if isCursorDictating {
+            Image(systemName: "text.cursor")
+                .foregroundColor(Color.omniAccent)
+                .font(.system(size: 8.5, weight: .bold))
         } else if policyGate.activeRequest != nil {
             Image(systemName: "exclamationmark.shield.fill")
                 .symbolRenderingMode(.multicolor)
@@ -634,12 +657,27 @@ public struct DynamicIslandContainerView: View {
                             ProgressView()
                                 .controlSize(.mini)
                                 .scaleEffect(0.75)
+                        } else if isCursorDictating {
+                            Circle()
+                                .fill(Color.omniAccent)
+                                .frame(width: 5.5, height: 5.5)
                         }
                         Text(statusMessage)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(DynamicIslandPalette.textSecondary)
+                            .font(.system(size: 10, weight: isCursorDictating ? .semibold : .medium))
+                            .foregroundColor(isCursorDictating ? Color.omniAccent : DynamicIslandPalette.textSecondary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
+                    .padding(.horizontal, isCursorDictating ? 8 : 0)
+                    .padding(.vertical, isCursorDictating ? 3 : 0)
+                    .background(isCursorDictating ? Color.omniAccent.opacity(0.14) : Color.clear)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(isCursorDictating ? Color.omniAccent.opacity(0.45) : Color.clear, lineWidth: 1)
+                    )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(statusMessage)
                 }
             }
             
@@ -865,12 +903,68 @@ public struct DynamicIslandContainerView: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(PlainButtonStyle())
+            .layoutPriority(1)
             .help(viewModel.attachScreenOCRForNextTurn
                   ? "Window OCR armed for next command (click to disarm)"
                   : "Attach on-demand window OCR for next command")
             .accessibilityLabel("Window OCR for next command")
             .accessibilityValue(viewModel.attachScreenOCRForNextTurn ? "Armed" : "Off")
             .accessibilityHint("Captures a single frame of the active window for OCR on your next command")
+            
+            Button(action: {
+                controller.pinExpansion()
+                viewModel.startCursorDictation()
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "text.cursor")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(isCursorDictating ? Color.omniAccent : DynamicIslandPalette.textSecondary)
+                    
+                    Text(isCursorDictating ? "Dictating..." : "Dictate")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(isCursorDictating ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
+                        .lineLimit(1)
+                    
+                    if isCursorDictating {
+                        Circle()
+                            .fill(Color.omniAccent)
+                            .frame(width: 5, height: 5)
+                    } else {
+                        Text("⌥⇧D")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(DynamicIslandPalette.textMuted)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
+                .background(
+                    ZStack {
+                        DynamicIslandPalette.controlFill
+                        if isCursorDictating {
+                            Color.omniAccent.opacity(0.20)
+                        }
+                    }
+                )
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            isCursorDictating
+                                ? Color.omniAccent.opacity(0.85)
+                                : DynamicIslandPalette.inputStroke,
+                            lineWidth: 1
+                        )
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .layoutPriority(1)
+            .help(isCursorDictating
+                  ? "Finish dictating into \(cursorDictationTargetAppName ?? "Cursor") (⌥⇧D)"
+                  : "Dictate directly at active cursor (⌥⇧D)")
+            .accessibilityLabel("Dictate at cursor")
+            .accessibilityValue(isCursorDictating ? "Dictating to \(cursorDictationTargetAppName ?? "Cursor")" : "Off")
+            .accessibilityHint("Starts or stops hands-free speech dictation directly into the focused app using Option Shift D")
             
             Spacer(minLength: 0)
         }
@@ -1002,6 +1096,11 @@ public struct DynamicIslandContainerView: View {
         if case .error = activationEngine.state {
             return "Audio Error"
         }
+        if case .cursorDictation(_, let targetApp) = viewModel.captureMode {
+            let trimmedTarget = targetApp?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTarget = (trimmedTarget?.isEmpty == false) ? (trimmedTarget ?? "Cursor") : "Cursor"
+            return "Dictating -> \(resolvedTarget)"
+        }
         switch viewModel.status {
         case .idle:
             return activationEngine.state == .processing ? "Transcribing..." : ""
@@ -1089,6 +1188,8 @@ extension AgentToolTraceStep {
             return "Apps"
         } else if toolName.hasPrefix("screen_") {
             return "Screen"
+        } else if toolName.hasPrefix("text_") {
+            return "Text"
         }
         let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
         return prefix.isEmpty ? "Tool" : prefix.capitalized

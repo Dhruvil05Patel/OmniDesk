@@ -235,8 +235,7 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
     public static let defaultCandidateModels = [
         "qwen/qwen3.8-27b",
         "openai/gpt-oss-120b",
-        "openai/gpt-oss-20b",
-        "llama-3.1-8b-instant"
+        "openai/gpt-oss-20b"
     ]
     public static let defaultEndpointString = "https://api.groq.com/openai/v1/chat/completions"
     
@@ -286,8 +285,11 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
             throw AgentTransportError.invalidURL
         }
         
-        var lastError: Error?
-        for (index, model) in candidateModels.enumerated() {
+        var rateLimitedModels: [(model: String, body: String, delaySeconds: Double?)] = []
+        var lastNon404Error: Error?
+        var lastAnyError: Error?
+        
+        for model in candidateModels {
             do {
                 return try await performRequest(
                     url: url,
@@ -296,23 +298,40 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
                     messages: messages,
                     tools: tools
                 )
-            } catch let AgentTransportError.httpError(statusCode, body)
-                where (statusCode == 400 || statusCode == 404 || statusCode == 429) && index < candidateModels.count - 1 {
-                print("ℹ️ Groq model '\(model)' returned HTTP \(statusCode). Rotating to next available model.")
-                lastError = AgentTransportError.httpError(statusCode: statusCode, body: body)
-                continue
-            } catch let AgentTransportError.httpError(statusCode, body) where statusCode == 429 {
-                if let delaySeconds = Self.parseRetryDelaySeconds(from: body), delaySeconds > 0, delaySeconds <= 5.0 {
-                    print("⏳ Groq rate-limited across all candidates; waiting \(String(format: "%.2f", delaySeconds))s before final retry.")
-                    try? await Task.sleep(nanoseconds: UInt64((delaySeconds + 0.15) * 1_000_000_000))
-                    return try await performRequest(
-                        url: url,
-                        apiKey: apiKey,
-                        model: model,
-                        messages: messages,
-                        tools: tools
-                    )
+            } catch let AgentTransportError.httpError(statusCode, body) {
+                lastAnyError = AgentTransportError.httpError(statusCode: statusCode, body: body)
+                if statusCode == 429 {
+                    let delay = Self.parseRetryDelaySeconds(from: body)
+                    print("ℹ️ Groq model '\(model)' returned HTTP 429. Rotating to next available model.")
+                    rateLimitedModels.append((model: model, body: body, delaySeconds: delay))
+                    lastNon404Error = AgentTransportError.httpError(statusCode: statusCode, body: body)
+                    continue
+                } else if statusCode == 400 || statusCode == 404 {
+                    print("ℹ️ Groq model '\(model)' returned HTTP \(statusCode). Rotating to next available model.")
+                    if statusCode == 400 {
+                        lastNon404Error = AgentTransportError.httpError(statusCode: statusCode, body: body)
+                    }
+                    continue
+                } else {
+                    throw AgentTransportError.httpError(statusCode: statusCode, body: body)
                 }
+            }
+        }
+        
+        if let firstRateLimited = rateLimitedModels.first {
+            let shortestDelay = rateLimitedModels.compactMap(\.delaySeconds).min() ?? 2.2
+            let boundedDelay = min(max(shortestDelay, 0.5), 4.5)
+            print("⏳ Groq rate-limited across available candidates; waiting \(String(format: "%.2f", boundedDelay))s before retrying '\(firstRateLimited.model)'.")
+            try? await Task.sleep(nanoseconds: UInt64((boundedDelay + 0.15) * 1_000_000_000))
+            do {
+                return try await performRequest(
+                    url: url,
+                    apiKey: apiKey,
+                    model: firstRateLimited.model,
+                    messages: messages,
+                    tools: tools
+                )
+            } catch let AgentTransportError.httpError(statusCode, body) where statusCode == 429 {
                 throw AgentTransportError.httpError(
                     statusCode: statusCode,
                     body: Self.friendlyRateLimitMessage(from: body)
@@ -320,7 +339,7 @@ public nonisolated final class GroqToolTransport: LLMToolTransportProtocol, @unc
             }
         }
         
-        throw lastError ?? AgentTransportError.invalidResponse("All candidate Groq models failed.")
+        throw lastNon404Error ?? lastAnyError ?? AgentTransportError.invalidResponse("All candidate Groq models failed.")
     }
     
     /// Extracts a short wait duration (in seconds) from Groq rate-limit error text such as "Please try again in 2.04s."

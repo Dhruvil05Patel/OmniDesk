@@ -17,10 +17,14 @@ public final class GlobalHotKeyManager {
     private var hotKeyRef: EventHotKeyRef?
     private var muteHotKeyRef: EventHotKeyRef?
     private var assistantHotKeyRef: EventHotKeyRef?
+    private var dictationHotKeyRef: EventHotKeyRef?
+    private var rewriteHotKeyRef: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
     private var onTrigger: (@MainActor () -> Void)?
     private var onMuteTrigger: (@MainActor () -> Void)?
     private var onAssistantTrigger: (@MainActor () -> Void)?
+    private var onDictationTrigger: (@MainActor () -> Void)?
+    private var onRewriteTrigger: (@MainActor () -> Void)?
     
     private init() {}
     
@@ -93,6 +97,62 @@ public final class GlobalHotKeyManager {
         }
     }
     
+    /// Registers the cursor-anywhere dictation hotkey (Option + Shift + D = kVK_ANSI_D, ID 4).
+    public func registerDictationHotKey(onTrigger: @escaping @MainActor () -> Void) {
+        self.onDictationTrigger = onTrigger
+        setupEventHandlerIfNeeded()
+        
+        if let existing = dictationHotKeyRef {
+            UnregisterEventHotKey(existing)
+            dictationHotKeyRef = nil
+        }
+        
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4F4D4E49), id: 4) // 'OMNI' id 4
+        let modifiers = UInt32(optionKey | shiftKey)
+        let keyCode = UInt32(kVK_ANSI_D)
+        
+        let status = RegisterEventHotKey(
+            keyCode,
+            modifiers,
+            hotKeyID,
+            GetEventDispatcherTarget(),
+            0,
+            &dictationHotKeyRef
+        )
+        
+        if status != noErr {
+            print("⚠️ [GlobalHotKeyManager] Failed to register Option+Shift+D dictation hotkey, error code:", status)
+        }
+    }
+    
+    /// Registers the inline selection rewrite hotkey (Option + Shift + R = kVK_ANSI_R, ID 5).
+    public func registerRewriteHotKey(onTrigger: @escaping @MainActor () -> Void) {
+        self.onRewriteTrigger = onTrigger
+        setupEventHandlerIfNeeded()
+        
+        if let existing = rewriteHotKeyRef {
+            UnregisterEventHotKey(existing)
+            rewriteHotKeyRef = nil
+        }
+        
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4F4D4E49), id: 5) // 'OMNI' id 5
+        let modifiers = UInt32(optionKey | shiftKey)
+        let keyCode = UInt32(kVK_ANSI_R)
+        
+        let status = RegisterEventHotKey(
+            keyCode,
+            modifiers,
+            hotKeyID,
+            GetEventDispatcherTarget(),
+            0,
+            &rewriteHotKeyRef
+        )
+        
+        if status != noErr {
+            print("⚠️ [GlobalHotKeyManager] Failed to register Option+Shift+R rewrite hotkey, error code:", status)
+        }
+    }
+    
     private func setupEventHandlerIfNeeded() {
         guard eventHandler == nil else { return }
         
@@ -132,6 +192,14 @@ public final class GlobalHotKeyManager {
                     Task { @MainActor in
                         manager.onAssistantTrigger?()
                     }
+                } else if hotKeyID.id == 4 {
+                    Task { @MainActor in
+                        manager.onDictationTrigger?()
+                    }
+                } else if hotKeyID.id == 5 {
+                    Task { @MainActor in
+                        manager.onRewriteTrigger?()
+                    }
                 }
                 return noErr
             },
@@ -154,6 +222,14 @@ public final class GlobalHotKeyManager {
         if let ref = assistantHotKeyRef {
             UnregisterEventHotKey(ref)
             assistantHotKeyRef = nil
+        }
+        if let ref = dictationHotKeyRef {
+            UnregisterEventHotKey(ref)
+            dictationHotKeyRef = nil
+        }
+        if let ref = rewriteHotKeyRef {
+            UnregisterEventHotKey(ref)
+            rewriteHotKeyRef = nil
         }
         if let handler = eventHandler {
             RemoveEventHandler(handler)
