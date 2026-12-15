@@ -10,6 +10,7 @@ import Foundation
 import SwiftUI
 @testable import OmniDesk
 
+@Suite(.serialized)
 struct OmniDeskTests {
 
     @Test func testEmptyVoiceInputSkipsAPI() async throws {
@@ -790,8 +791,12 @@ struct OmniDeskTests {
     
     @MainActor
     @Test func testMainViewModelVoiceConfirmationGate() async throws {
-        let viewModel = MainViewModel()
-        let gate = SafetyPolicyGate.shared
+        let gate = SafetyPolicyGate()
+        let viewModel = MainViewModel(
+            orchestrator: nil,
+            screenContextConnector: nil,
+            actionHandler: ActionHandler(policyGate: gate, auditLogger: AuditLogger())
+        )
         
         // Setup a pending confirmation continuation
         var decision: ActionApprovalStatus? = nil
