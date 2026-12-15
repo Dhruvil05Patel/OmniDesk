@@ -61,6 +61,9 @@ public final class ActionHandler: @unchecked Sendable {
         
         let textInjection = TextInjectionConnector()
         register(connector: textInjection)
+        
+        let liveActivities = LiveActivitiesConnector()
+        register(connector: liveActivities)
     }
     
     public func register(connector: any Connector) {

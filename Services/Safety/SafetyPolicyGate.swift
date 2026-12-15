@@ -67,6 +67,7 @@ public final class SafetyPolicyGate: ObservableObject {
     
     public static let shared = SafetyPolicyGate(isShared: true)
     public static let autoApproveCursorDictationKey = "omni_auto_approve_dictation"
+    public static let autoApproveLiveActivityToolsKey = "omni_auto_approve_live_activity_tools"
     
     @Published public var activeRequest: PendingConfirmationRequest? = nil
     @Published public private(set) var sessionWhitelist: Set<String> = []
@@ -84,6 +85,14 @@ public final class SafetyPolicyGate: ObservableObject {
             }
         }
     }
+    /// Allows local notch live activity focus timers and media playback controls without modal confirmation.
+    @Published public var autoApproveLiveActivityTools: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(autoApproveLiveActivityTools, forKey: Self.autoApproveLiveActivityToolsKey)
+            }
+        }
+    }
     public var defaultTimeoutSeconds: Int = 60
     public var onConfirmationPromptRequested: ((PendingConfirmationRequest) -> Void)?
     
@@ -92,16 +101,32 @@ public final class SafetyPolicyGate: ObservableObject {
         "com.omnidesk.tasks:tasks_complete"
     ]
     private static let cursorDictationToolKey = "com.omnidesk.text:text_insert_at_cursor"
+    private static let liveActivityToolKeys: Set<String> = [
+        "com.omnidesk.live_activities:live_activity_timer_start",
+        "com.omnidesk.live_activities:live_activity_timer_control",
+        "com.omnidesk.live_activities:live_activity_media_control"
+    ]
     
     private let isSharedInstance: Bool
     private var countdownTimer: Timer?
     private var requestQueue: [() -> Void] = []
     
-    public convenience init(autoApproveCursorDictation: Bool? = nil) {
-        self.init(isShared: false, autoApproveCursorDictation: autoApproveCursorDictation)
+    public convenience init(
+        autoApproveCursorDictation: Bool? = nil,
+        autoApproveLiveActivityTools: Bool? = nil
+    ) {
+        self.init(
+            isShared: false,
+            autoApproveCursorDictation: autoApproveCursorDictation,
+            autoApproveLiveActivityTools: autoApproveLiveActivityTools
+        )
     }
     
-    private init(isShared: Bool, autoApproveCursorDictation: Bool? = nil) {
+    private init(
+        isShared: Bool,
+        autoApproveCursorDictation: Bool? = nil,
+        autoApproveLiveActivityTools: Bool? = nil
+    ) {
         self.isSharedInstance = isShared
         if let autoApproveCursorDictation {
             self.autoApproveCursorDictation = autoApproveCursorDictation
@@ -109,6 +134,14 @@ public final class SafetyPolicyGate: ObservableObject {
             self.autoApproveCursorDictation = persisted
         } else {
             self.autoApproveCursorDictation = true
+        }
+        
+        if let autoApproveLiveActivityTools {
+            self.autoApproveLiveActivityTools = autoApproveLiveActivityTools
+        } else if let persisted = UserDefaults.standard.object(forKey: Self.autoApproveLiveActivityToolsKey) as? Bool {
+            self.autoApproveLiveActivityTools = persisted
+        } else {
+            self.autoApproveLiveActivityTools = true
         }
     }
     
@@ -129,6 +162,9 @@ public final class SafetyPolicyGate: ObservableObject {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveCursorDictation && key == Self.cursorDictationToolKey {
+                return ApprovalDecisionResult(status: .autoApproved)
+            }
+            if autoApproveLiveActivityTools && Self.liveActivityToolKeys.contains(key) {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveReversibleActions || sessionWhitelist.contains(key) {
@@ -313,6 +349,44 @@ public final class SafetyPolicyGate: ObservableObject {
             let rawText = (arguments["new_text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let preview = rawText.count > 120 ? String(rawText.prefix(120)) + "..." : rawText
             return "Replace selected text in '\(app)' with: \"\(preview)\""
+            
+        case "live_activity_status":
+            return "Inspect active notch live activities (timer, media playback, and upcoming meeting)."
+            
+        case "live_activity_timer_start":
+            let rawLabel = (arguments["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = (rawLabel?.isEmpty == false ? rawLabel : nil) ?? "Focus"
+            if let secs = arguments["duration_seconds"] as? Int {
+                return "Start '\(label)' focus timer for \(secs)s."
+            }
+            if let mins = (arguments["duration_minutes"] as? Double) ?? (arguments["duration_minutes"] as? Int).map(Double.init) {
+                let minsText = mins.rounded() == mins ? "\(Int(mins))m" : String(format: "%.1fm", mins)
+                return "Start '\(label)' focus timer for \(minsText)."
+            }
+            return "Start '\(label)' focus timer."
+            
+        case "live_activity_timer_control":
+            let action = (arguments["action"] as? String ?? "update").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if action == "add_minutes",
+               let mins = (arguments["minutes"] as? Double) ?? (arguments["minutes"] as? Int).map(Double.init) {
+                let minsText = mins.rounded() == mins ? "\(Int(mins))" : String(format: "%.1f", mins)
+                return "Add \(minsText) minute(s) to the active focus timer."
+            }
+            return "Control active focus timer: \(action)."
+            
+        case "live_activity_media_control":
+            let action = (arguments["action"] as? String ?? "play_pause").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let readable: String
+            switch action {
+            case "play_pause": readable = "Play / Pause"
+            case "play": readable = "Play"
+            case "pause": readable = "Pause"
+            case "next": readable = "Next Track"
+            case "previous": readable = "Previous Track"
+            case "sync_metadata": readable = "Sync Now Playing Metadata"
+            default: readable = action
+            }
+            return "Control media playback: \(readable)."
             
         default:
             return "Execute \(tool.name): \(tool.description)"
