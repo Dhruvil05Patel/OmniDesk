@@ -334,7 +334,7 @@ public final class WakeAcknowledgementPlayer: NSObject, ObservableObject, AVSpee
         utterance.rate = ttsConfig.speechRate
         utterance.pitchMultiplier = ttsConfig.pitchMultiplier
         utterance.volume = 1.0
-        utterance.preUtteranceDelay = 0.05 // Allows CoreAudio AudioQueue to buffer initial packets before DAC starts rendering
+        utterance.preUtteranceDelay = 0.08 // Allows CoreAudio AudioQueue to buffer initial packets before DAC starts rendering
         
         let resolvedVoice: AVSpeechSynthesisVoice?
         if let voiceId = ttsConfig.selectedVoiceIdentifier, let customVoice = cachedVoices[voiceId] {
@@ -383,8 +383,8 @@ public final class WakeAcknowledgementPlayer: NSObject, ObservableObject, AVSpee
     
     public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         let utteranceId = ObjectIdentifier(utterance)
-        Task { @MainActor in
-            guard self.activeUtterance.map(ObjectIdentifier.init) == utteranceId else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.activeUtterance.map(ObjectIdentifier.init) == utteranceId else { return }
             self.activeUtterance = nil
             self.handlePlaybackCompleted(generation: self.playbackGeneration)
         }
@@ -392,8 +392,8 @@ public final class WakeAcknowledgementPlayer: NSObject, ObservableObject, AVSpee
     
     public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         let utteranceId = ObjectIdentifier(utterance)
-        Task { @MainActor in
-            guard self.activeUtterance.map(ObjectIdentifier.init) == utteranceId else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.activeUtterance.map(ObjectIdentifier.init) == utteranceId else { return }
             self.activeUtterance = nil
             self.handlePlaybackCompleted(generation: self.playbackGeneration)
         }
@@ -403,8 +403,8 @@ public final class WakeAcknowledgementPlayer: NSObject, ObservableObject, AVSpee
     
     public nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let playerId = ObjectIdentifier(player)
-        Task { @MainActor in
-            guard self.audioPlayer.map(ObjectIdentifier.init) == playerId else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.audioPlayer.map(ObjectIdentifier.init) == playerId else { return }
             self.audioPlayer = nil
             self.handlePlaybackCompleted(generation: self.playbackGeneration)
         }

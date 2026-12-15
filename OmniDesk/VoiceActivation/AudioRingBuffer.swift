@@ -79,17 +79,35 @@ public final class AudioRingBuffer: @unchecked Sendable {
         return readRecent(count: capacity)
     }
     
-    /// Calculates the Root Mean Square (RMS) power level of the most recent samples (normalized 0.0 to 1.0).
+    /// Calculates the raw Root Mean Square (RMS) linear amplitude (`0.0...`) without allocating memory.
+    public func rawRMS(windowSamples: Int = 1024) -> Float {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return computeRawRMSLocked(windowSamples: windowSamples)
+    }
+
+    /// Calculates the Root Mean Square (RMS) power level of the most recent samples (normalized 0.0 to 1.0)
+    /// in-place under lock without heap allocations.
     public func currentRMS(windowSamples: Int = 1024) -> Float {
-        let samples = readRecent(count: windowSamples)
-        guard !samples.isEmpty else { return 0.0 }
-        
-        var sum: Float = 0.0
-        for sample in samples {
-            sum += sample * sample
-        }
-        let rms = sqrt(sum / Float(samples.count))
+        let rms = rawRMS(windowSamples: windowSamples)
         return min(max(rms * 6.0, 0.0), 1.0)
+    }
+
+    private func computeRawRMSLocked(windowSamples: Int) -> Float {
+        let available = min(windowSamples, sampleCount)
+        guard available > 0 else { return 0.0 }
+
+        var sum: Float = 0.0
+        var readIndex = (writeIndex - available + capacity) % capacity
+        for _ in 0..<available {
+            let sample = buffer[readIndex]
+            sum += sample * sample
+            readIndex += 1
+            if readIndex == capacity {
+                readIndex = 0
+            }
+        }
+        return sqrt(sum / Float(available))
     }
     
     /// Clears and zeros all samples in the circular buffer.

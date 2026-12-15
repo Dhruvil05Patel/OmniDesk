@@ -51,16 +51,32 @@ public final class CommandAudioAccumulator: @unchecked Sendable {
     public func append(samples rawPtr: UnsafePointer<Float>, count: Int, inputSampleRate: Double) {
         guard count > 0 else { return }
         
+        if abs(inputSampleRate - targetSampleRate) < 1.0 {
+            appendResampled(samples: rawPtr, count: count)
+            return
+        }
+        
         let converted = resampleToTarget(rawPtr: rawPtr, count: count, from: inputSampleRate, to: targetSampleRate)
         guard !converted.isEmpty else { return }
+        
+        converted.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                appendResampled(samples: base, count: ptr.count)
+            }
+        }
+    }
+    
+    /// Appends pre-resampled 16kHz mono float samples directly into the buffer.
+    public func appendResampled(samples rawPtr: UnsafePointer<Float>, count: Int) {
+        guard count > 0 else { return }
         
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
         
         let remaining = maxSampleCapacity - samples.count
         if remaining > 0 {
-            let toAppend = min(remaining, converted.count)
-            samples.append(contentsOf: converted[0..<toAppend])
+            let toAppend = min(remaining, count)
+            samples.append(contentsOf: UnsafeBufferPointer(start: rawPtr, count: toAppend))
         }
     }
     
@@ -111,19 +127,34 @@ public final class CommandAudioAccumulator: @unchecked Sendable {
         from inputRate: Double,
         to outputRate: Double
     ) -> [Float] {
-        guard count > 0 else { return [] }
+        var output: [Float] = []
+        resample(rawPtr: rawPtr, count: count, from: inputRate, to: outputRate, into: &output)
+        return output
+    }
+    
+    /// Reuses `destination` capacity to resample audio on real-time audio threads without repeated heap allocations.
+    public func resample(
+        rawPtr: UnsafePointer<Float>,
+        count: Int,
+        from inputRate: Double,
+        to outputRate: Double,
+        into destination: inout [Float]
+    ) {
+        destination.removeAll(keepingCapacity: true)
+        guard count > 0, inputRate > 0, outputRate > 0 else { return }
         
         // Exact match fast path
         if abs(inputRate - outputRate) < 1.0 {
-            return Array(UnsafeBufferPointer(start: rawPtr, count: count))
+            destination.reserveCapacity(count)
+            destination.append(contentsOf: UnsafeBufferPointer(start: rawPtr, count: count))
+            return
         }
         
         let ratio = inputRate / outputRate
         let outputCount = Int(Double(count) / ratio)
-        guard outputCount > 0 else { return [] }
+        guard outputCount > 0 else { return }
         
-        var output = [Float](repeating: 0.0, count: outputCount)
-        
+        destination.reserveCapacity(outputCount)
         for i in 0..<outputCount {
             let srcIndex = Double(i) * ratio
             let idx0 = Int(srcIndex)
@@ -132,9 +163,7 @@ public final class CommandAudioAccumulator: @unchecked Sendable {
             
             let val0 = rawPtr[idx0]
             let val1 = rawPtr[idx1]
-            output[i] = val0 + (val1 - val0) * fraction
+            destination.append(val0 + (val1 - val0) * fraction)
         }
-        
-        return output
     }
 }
