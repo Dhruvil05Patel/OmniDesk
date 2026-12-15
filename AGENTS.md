@@ -61,6 +61,7 @@ OmniDesk utilizes a team of specialized subagents located in `.agents/agents/`. 
 | **UI/UX** | `.agents/agents/ui.md` | Researches Apple HIG, writes design rationales citing sources, and implements SwiftUI views. |
 | **Logic & Backend** | `.agents/agents/logic-backend.md` | Implements Swift services, connectors, data models, and audio pipes in small, reviewable diffs. |
 | **Testing** | `.agents/agents/testing.md` | Runs `xcodebuild test`, writes new unit tests, and validates regressions. Never touches production code. |
+| **Critics** | `.agents/agents/critics.md` | Grounded Principal UI/Code Critic auditing diffs against Apple HIG, WCAG, and external docs via `search_web` without hallucination. Read-only. |
 | **GitHub Coordinator** | `.agents/agents/github.md` | Coordinates staging, diff comparison, pre-flight review, and confirmed remote pushes. |
 | **GitHub Branch** | `.agents/agents/github-branch.md` | Verifies clean working tree and creates/switches branches **only after explicit user confirmation**. |
 | **GitHub Commit** | `.agents/agents/github-commit.md` | Stages changes file-wise and writes Conventional Commit messages (`feat`, `fix`, `test`). |
@@ -90,6 +91,9 @@ Every task follows a strict five-phase quality pipeline:
       ▼
 3. Logic (Logic & Backend) ─► Implements Swift connectors/services in small diffs
       │
+      ▼
+3b. Critique (Critics) ─────► Grounded HIG, accessibility & code review (Loopback on BLOCKER)
+      │ (APPROVED)
       ▼
 4. Test (Testing) ──────────► Executes xcodebuild test (Loopback to Logic on FAIL)
       │ (PASS: 0 Failures)
