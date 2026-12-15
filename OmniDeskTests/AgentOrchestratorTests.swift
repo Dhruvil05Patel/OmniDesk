@@ -1052,6 +1052,8 @@ struct AgentOrchestratorTests {
         // 8g. GroqToolTransport reasoning tag stripping & default model verification
         #expect(GroqToolTransport.defaultPrimaryModel == "qwen/qwen3.8-27b")
         #expect(GroqToolTransport.defaultCandidateModels.contains("openai/gpt-oss-120b"))
+        #expect(GroqToolTransport.defaultCandidateModels.contains("openai/gpt-oss-20b"))
+        #expect(!GroqToolTransport.defaultCandidateModels.contains("llama-3.1-8b-instant"))
         let thinkPayload = """
         {
           "choices": [

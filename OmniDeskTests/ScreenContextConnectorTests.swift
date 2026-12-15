@@ -1141,5 +1141,10 @@ struct ScreenContextConnectorTests {
             )
             #expect(step.readableConnectorLabel == "Screen")
         }
+
+        if let visibleSnapshot = ActiveAppTracker.topVisibleExternalWindowSnapshot(excludingBundleId: Bundle.main.bundleIdentifier) {
+            #expect(visibleSnapshot.bundleIdentifier != Bundle.main.bundleIdentifier)
+            #expect(!visibleSnapshot.appName.isEmpty)
+        }
     }
 }

@@ -722,11 +722,17 @@ public final class MainViewModel: ObservableObject {
             if let frontmost = NSWorkspace.shared.frontmostApplication,
                frontmost.bundleIdentifier != Bundle.main.bundleIdentifier,
                frontmost.activationPolicy != .prohibited {
-                return ActiveAppSnapshot(
+                let snapshot = ActiveAppSnapshot(
                     appName: frontmost.localizedName ?? "Active App",
                     bundleIdentifier: frontmost.bundleIdentifier,
                     pid: frontmost.processIdentifier
                 )
+                _ = ActiveAppTracker.shared.recordActivatedSnapshot(snapshot)
+                return snapshot
+            }
+            if let visible = ActiveAppTracker.topVisibleExternalWindowSnapshot() {
+                _ = ActiveAppTracker.shared.recordActivatedSnapshot(visible)
+                return visible
             }
         }
         return nil

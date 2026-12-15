@@ -167,6 +167,10 @@ public final class AgentOrchestrator: ObservableObject {
             // Record assistant tool-call turn before executing each requested tool
             appendMessage(.assistant(turnResponse.content, toolCalls: turnResponse.toolCalls))
             
+            let perToolOutputCap = turnResponse.toolCalls.count > 1
+                ? min(maxToolOutputChars, max(900, 3200 / turnResponse.toolCalls.count))
+                : maxToolOutputChars
+            
             for call in turnResponse.toolCalls {
                 let meta = actionHandler.toolMetadata(named: call.name)
                 let fallbackConnectorId = meta?.connectorId ?? "unknown"
@@ -188,7 +192,7 @@ public final class AgentOrchestrator: ObservableObject {
                     let sanitized = Self.sanitizeToolOutput(
                         toolName: call.name,
                         result: .failure(error: parseError),
-                        maxChars: maxToolOutputChars
+                        maxChars: perToolOutputCap
                     )
                     if runGeneration == sessionGeneration {
                         appendMessage(.tool(toolCallId: call.id, name: call.name, content: sanitized))
@@ -225,7 +229,7 @@ public final class AgentOrchestrator: ObservableObject {
                     let sanitized = Self.sanitizeToolOutput(
                         toolName: call.name,
                         result: outcome.result,
-                        maxChars: maxToolOutputChars
+                        maxChars: perToolOutputCap
                     )
                     if runGeneration == sessionGeneration {
                         appendMessage(.tool(toolCallId: call.id, name: call.name, content: sanitized))
@@ -246,7 +250,7 @@ public final class AgentOrchestrator: ObservableObject {
                     let sanitized = Self.sanitizeToolOutput(
                         toolName: call.name,
                         result: .failure(error: rejectionMessage),
-                        maxChars: maxToolOutputChars
+                        maxChars: perToolOutputCap
                     )
                     if runGeneration == sessionGeneration {
                         appendMessage(.tool(toolCallId: call.id, name: call.name, content: sanitized))
@@ -266,7 +270,7 @@ public final class AgentOrchestrator: ObservableObject {
                     let sanitized = Self.sanitizeToolOutput(
                         toolName: call.name,
                         result: .failure(error: error.localizedDescription),
-                        maxChars: maxToolOutputChars
+                        maxChars: perToolOutputCap
                     )
                     if runGeneration == sessionGeneration {
                         appendMessage(.tool(toolCallId: call.id, name: call.name, content: sanitized))

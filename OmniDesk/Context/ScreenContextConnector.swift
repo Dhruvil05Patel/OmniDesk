@@ -315,7 +315,16 @@ public final class ScreenContextConnector: Connector, @unchecked Sendable {
             }
         } else {
             self.externalAppProvider = {
-                await MainActor.run { ActiveAppTracker.shared.lastExternalApp }
+                await MainActor.run {
+                    if let tracked = ActiveAppTracker.shared.lastExternalApp {
+                        return tracked
+                    }
+                    if let visible = ActiveAppTracker.topVisibleExternalWindowSnapshot() {
+                        _ = ActiveAppTracker.shared.recordActivatedSnapshot(visible)
+                        return visible
+                    }
+                    return nil
+                }
             }
         }
         
