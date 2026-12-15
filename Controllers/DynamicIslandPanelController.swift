@@ -187,6 +187,11 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         
         let containerView = DynamicIslandContainerView(controller: self)
         let hostingView = InteractiveIslandHostingView(rootView: containerView)
+        if #available(macOS 13.0, *) {
+            // Prevent NSHostingView intrinsic/min/max constraints from vertically centering or clipping tall SwiftUI bodies.
+            hostingView.sizingOptions = []
+        }
+        hostingView.autoresizingMask = [.width, .height]
         hostingView.onHoverStateChanged = { [weak self] inside in
             Task { @MainActor [weak self] in
                 self?.handleTrackingHover(inside: inside)
@@ -398,7 +403,7 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     /// Computes the notch-anchored expanded panel frame for a given screen.
     public func expandedWindowFrame(on screen: NSScreen) -> NSRect {
         let hasNotch = screen.hasHardwareNotch
-        let expandedW: CGFloat = hasNotch ? max(480, (screen.notchRect?.width ?? 180) + 280) : 460
+        let expandedW: CGFloat = hasNotch ? max(508, (screen.notchRect?.width ?? 180) + 320) : 480
         let clampedHeight = min(
             max(expandedContentHeight, Self.minExpandedContentHeight),
             maxExpandedContentHeight(on: screen)
@@ -438,13 +443,20 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             ? expandedRect
             : calculateFrame(width: collapsedSize.width, height: collapsedSize.height, on: screen)
         
-        if animated {
+        let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if shouldAnimate {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.24
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.duration = 0.22
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().setFrame(targetRect, display: true)
             }
         } else {
+            // Explicitly cancel any in-flight animator resize so SwiftUI height updates never stall at stale dimensions.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.0
+                context.allowsImplicitAnimation = false
+                panel.animator().setFrame(targetRect, display: false)
+            }
             panel.setFrame(targetRect, display: true)
         }
     }

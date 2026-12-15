@@ -113,14 +113,18 @@ final class ThemeManager: ObservableObject {
 /// Explicit high-contrast colors for the dark notch-anchored HUD so text never falls back to Light Mode ink.
 enum DynamicIslandPalette {
     static let surface = Color(.sRGB, red: 0.07, green: 0.08, blue: 0.11).opacity(0.92)
-    static let surfaceStroke = Color.white.opacity(0.16)
+    static let opaqueSurface = Color(.sRGB, red: 0.06, green: 0.07, blue: 0.09)
+    static let surfaceStroke = Color.white.opacity(0.18)
+    static let highContrastSurfaceStroke = Color.white.opacity(0.42)
+    static let specularHighlight = Color.white.opacity(0.24)
     static let controlFill = Color.white.opacity(0.11)
     static let controlHoverFill = Color.white.opacity(0.20)
     static let inputFill = Color.white.opacity(0.08)
-    static let inputStroke = Color.white.opacity(0.15)
+    static let inputStroke = Color.white.opacity(0.16)
+    static let highContrastInputStroke = Color.white.opacity(0.38)
     static let textPrimary = Color(white: 0.96)
-    static let textSecondary = Color(.sRGB, red: 0.78, green: 0.82, blue: 0.88)
-    static let textMuted = Color(.sRGB, red: 0.60, green: 0.64, blue: 0.72)
+    static let textSecondary = Color(.sRGB, red: 0.80, green: 0.84, blue: 0.90)
+    static let textMuted = Color(.sRGB, red: 0.63, green: 0.67, blue: 0.75)
 }
 
 // MARK: - Frosted Material Backdrop Helper
@@ -128,12 +132,13 @@ struct VisualEffectBlur: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .hudWindow
     var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
     var forcedAppearance: NSAppearance? = NSAppearance(named: .darkAqua)
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
-        view.state = .active
+        view.state = reduceTransparency ? .inactive : .active
         view.appearance = forcedAppearance
         return view
     }
@@ -141,7 +146,7 @@ struct VisualEffectBlur: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
         nsView.material = material
         nsView.blendingMode = blendingMode
-        nsView.state = .active
+        nsView.state = reduceTransparency ? .inactive : .active
         nsView.appearance = forcedAppearance
     }
 }
@@ -254,43 +259,72 @@ extension Color {
 // MARK: - Minimalist Card Modifier (Linear / Raycast Style)
 struct MinimalCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var padding: CGFloat = 16
     var cornerRadius: CGFloat = 12
     var isHovered: Bool = false
     
     func body(content: Content) -> some View {
+        let increaseContrast = (colorSchemeContrast == .increased)
+        let baseStroke = isHovered ? Color.omniBorderHover : Color.omniBorder
+        let strokeColor: Color = increaseContrast ? Color.omniBorderHover.opacity(0.95) : baseStroke
+        let lineWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         content
             .padding(padding)
-            .background(isHovered ? Color.omniCardSurfaceHover : Color.omniCardSurface)
+            .background(
+                reduceTransparency
+                    ? Color.omniCardSurface
+                    : (isHovered ? Color.omniCardSurfaceHover : Color.omniCardSurface)
+            )
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(isHovered ? Color.omniBorderHover : Color.omniBorder, lineWidth: 1)
+                    .stroke(strokeColor, lineWidth: lineWidth)
             )
             .shadow(
                 color: colorScheme == .dark ? Color.black.opacity(0.35) : Color.black.opacity(0.05),
-                radius: colorScheme == .dark ? 10 : 6,
+                radius: increaseContrast ? 4 : (colorScheme == .dark ? 10 : 6),
                 x: 0,
                 y: colorScheme == .dark ? 4 : 2
             )
     }
 }
 
+// MARK: - Tactile & Accessible Button Styles
+struct OmniTactileButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var pressedScale: CGFloat = 0.96
+    
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect((configuration.isPressed && !reduceMotion) ? pressedScale : 1.0)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.72),
+                value: configuration.isPressed
+            )
+    }
+}
+
 // MARK: - Keyboard Shortcut Badge View
 struct KeyboardShortcutBadge: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let shortcut: String
     
     var body: some View {
+        let increaseContrast = (colorSchemeContrast == .increased)
         Text(shortcut)
             .font(.system(size: 10, weight: .bold, design: .monospaced))
             .foregroundColor(Color.omniTextSecondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2.5)
             .background(Color.omniPillBackground)
-            .cornerRadius(4)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(Color.omniBorder, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: increaseContrast ? 1 : 0.6)
             )
     }
 }
