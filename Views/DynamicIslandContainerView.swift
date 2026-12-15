@@ -10,16 +10,32 @@ import Combine
 import AppKit
 
 private struct IslandHeightPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 176
+    static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
+private struct ExpandedBodyHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
     }
 }
 
 private struct ReplyContentHeightPreferenceKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
     }
 }
 
@@ -118,6 +134,7 @@ private struct LiveActivityEqualizerBars: View {
     var spacing: CGFloat = 1.5
     var activeColor: Color = .omniEmerald
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse: Bool = false
 
     var body: some View {
@@ -127,25 +144,33 @@ private struct LiveActivityEqualizerBars: View {
                     .fill(isPlaying ? activeColor : DynamicIslandPalette.textMuted)
                     .frame(width: barWidth, height: barHeight(for: index))
                     .animation(
-                        isPlaying
+                        (!reduceMotion && isPlaying)
                             ? .easeInOut(duration: 0.42 + Double(index) * 0.11).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.18),
+                            : .easeOut(duration: 0.14),
                         value: pulse
                     )
             }
         }
         .frame(height: maxHeight)
+        .accessibilityHidden(true)
         .onAppear {
-            pulse = isPlaying
+            pulse = !reduceMotion && isPlaying
         }
         .onChange(of: isPlaying) { _, newValue in
-            pulse = newValue
+            pulse = !reduceMotion && newValue
+        }
+        .onChange(of: reduceMotion) { _, reduced in
+            pulse = !reduced && isPlaying
         }
     }
 
     private func barHeight(for index: Int) -> CGFloat {
         guard isPlaying else {
             return max(3, maxHeight * 0.32)
+        }
+        if reduceMotion {
+            let staticRatios: [CGFloat] = [0.85, 0.55, 0.78, 0.62]
+            return max(3, maxHeight * staticRatios[index % staticRatios.count])
         }
         let highRatios: [CGFloat] = [0.95, 0.55, 0.85, 0.65]
         let lowRatios: [CGFloat] = [0.42, 0.90, 0.38, 0.82]
@@ -165,26 +190,41 @@ public struct DynamicIslandContainerView: View {
     @ObservedObject private var mediaMonitor: MediaPlaybackMonitor = .shared
     @ObservedObject private var calendarMonitor: CalendarCountdownMonitor = .shared
     
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    
     @State private var textInput: String = ""
     @State private var isEditingArguments: Bool = false
     @State private var editedArgumentsText: String = ""
+    @State private var argumentEditError: String? = nil
     @State private var isHovered: Bool = false
     @State private var measuredReplyHeight: CGFloat = 0
+    @State private var measuredExpandedBodyHeight: CGFloat = 0
     @State private var preferredLiveActivitySource: LiveActivitySourceKind?
     @FocusState private var isCommandFieldFocused: Bool
+    @FocusState private var isArgumentsEditorFocused: Bool
     
     public init(controller: DynamicIslandPanelController) {
         self.controller = controller
+    }
+    
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
     }
     
     public var body: some View {
         ZStack(alignment: .top) {
             if controller.isExpanded {
                 expandedView
-                    .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
-                        removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
-                    ))
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
+                                removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
+                            )
+                    )
             } else {
                 collapsedPillView
                     .transition(.opacity)
@@ -192,28 +232,45 @@ public struct DynamicIslandContainerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
-        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: controller.isExpanded)
-        .animation(.easeInOut(duration: 0.2), value: policyGate.activeRequest?.id)
+        .animation(
+            reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.84),
+            value: controller.isExpanded
+        )
+        .animation(
+            reduceMotion ? .easeInOut(duration: 0.12) : .easeInOut(duration: 0.2),
+            value: policyGate.activeRequest?.id
+        )
         .onPreferenceChange(IslandHeightPreferenceKey.self) { newHeight in
             DispatchQueue.main.async {
+                guard controller.isExpanded, newHeight > 0 else { return }
                 controller.updateExpandedHeight(newHeight)
             }
         }
         .onChange(of: controller.isExpanded) { _, expanded in
-            if expanded && controller.expansionReason == .pinned && policyGate.activeRequest == nil {
+            if expanded && controller.expansionReason == .pinned && policyGate.activeRequest == nil && !isCursorDictating {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    guard controller.isExpanded, policyGate.activeRequest == nil, !isCursorDictating else { return }
                     isCommandFieldFocused = true
                 }
             } else if !expanded {
                 isCommandFieldFocused = false
+                isArgumentsEditorFocused = false
+                measuredExpandedBodyHeight = 0
             }
         }
         .onChange(of: controller.expansionReason) { _, reason in
-            if controller.isExpanded && reason == .pinned && policyGate.activeRequest == nil {
+            if controller.isExpanded && reason == .pinned && policyGate.activeRequest == nil && !isCursorDictating {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    guard controller.isExpanded, policyGate.activeRequest == nil, !isCursorDictating else { return }
                     isCommandFieldFocused = true
                 }
             }
+        }
+        .onChange(of: policyGate.activeRequest?.id) { _, _ in
+            isEditingArguments = false
+            isArgumentsEditorFocused = false
+            argumentEditError = nil
+            editedArgumentsText = ""
         }
         .onChange(of: isCommandFieldFocused) { _, focused in
             let hasDraft = !textInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -269,21 +326,18 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var shouldShowLiveActivityStrip: Bool {
-        viewModel.enableNotchLiveActivities
-            && (timerManager.activeTimer != nil
-                || mediaMonitor.nowPlaying?.isActive == true
-                || calendarMonitor.nextMeeting != nil)
+        activeTimer != nil || activeMedia != nil || activeMeeting != nil
     }
     
     private var availableLiveActivitySources: [LiveActivitySourceKind] {
         var sources: [LiveActivitySourceKind] = []
-        if timerManager.activeTimer != nil {
+        if activeTimer != nil {
             sources.append(.timer)
         }
-        if mediaMonitor.nowPlaying?.isActive == true {
+        if activeMedia != nil {
             sources.append(.media)
         }
-        if calendarMonitor.nextMeeting != nil {
+        if activeMeeting != nil {
             sources.append(.meeting)
         }
         return sources
@@ -315,9 +369,15 @@ public struct DynamicIslandContainerView: View {
     private var collapsedPillView: some View {
         let notchShape = DynamicIslandNotchShape(topCurveRadius: controller.hasNotch ? 2 : 4, bottomCornerRadius: controller.hasNotch ? 8 : 11)
         let strokeOpacity: Double = {
+            if increaseContrast { return controller.hasNotch && controller.collapsedWingWidth <= 0 && !isHovered ? 0.24 : 0.45 }
             if isHovered { return 0.28 }
             return controller.hasNotch ? 0.0 : 0.14
         }()
+        let pillStrokeColor = increaseContrast
+            ? DynamicIslandPalette.highContrastSurfaceStroke.opacity(strokeOpacity > 0 ? 1.0 : 0.0)
+            : DynamicIslandPalette.textPrimary.opacity(strokeOpacity)
+        let pillStrokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         return ZStack {
             if controller.hasNotch {
                 if controller.collapsedWingWidth > 0 {
@@ -329,7 +389,7 @@ public struct DynamicIslandContainerView: View {
                         .overlay(
                             notchShape
                                 .inset(by: 0.5)
-                                .stroke(DynamicIslandPalette.textPrimary.opacity(strokeOpacity), lineWidth: 1)
+                                .stroke(pillStrokeColor, lineWidth: pillStrokeWidth)
                         )
                 }
             } else {
@@ -340,6 +400,7 @@ public struct DynamicIslandContainerView: View {
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
                         .lineLimit(1)
+                        .layoutPriority(1)
                     
                     if controller.collapsedWingWidth > 0, let liveCue = collapsedNonNotchLiveCue {
                         HStack(spacing: 3) {
@@ -350,6 +411,7 @@ public struct DynamicIslandContainerView: View {
                             Text(liveCue.text)
                                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
+                                .contentTransition(reduceMotion ? .identity : .numericText())
                                 .foregroundColor(DynamicIslandPalette.textPrimary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -374,7 +436,7 @@ public struct DynamicIslandContainerView: View {
                         .overlay(
                             notchShape
                                 .inset(by: 0.5)
-                                .stroke(DynamicIslandPalette.textPrimary.opacity(strokeOpacity), lineWidth: 1)
+                                .stroke(pillStrokeColor, lineWidth: pillStrokeWidth)
                         )
                         .shadow(color: Color.black.opacity(0.4), radius: 2, y: 1)
                 )
@@ -420,7 +482,12 @@ public struct DynamicIslandContainerView: View {
         .overlay(
             notchShape
                 .inset(by: 0.5)
-                .stroke(DynamicIslandPalette.textPrimary.opacity(max(strokeOpacity, 0.16)), lineWidth: 1)
+                .stroke(
+                    increaseContrast
+                        ? DynamicIslandPalette.highContrastSurfaceStroke
+                        : DynamicIslandPalette.textPrimary.opacity(max(strokeOpacity, 0.16)),
+                    lineWidth: increaseContrast ? 1.5 : 1
+                )
         )
     }
     
@@ -435,6 +502,8 @@ public struct DynamicIslandContainerView: View {
                 Text(timer.state == .completed ? "Done" : timer.formattedRemaining)
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: timer.remainingSeconds)
                     .foregroundColor(DynamicIslandPalette.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -449,6 +518,7 @@ public struct DynamicIslandContainerView: View {
                 Text(meetingCountdownLabel(meeting))
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(reduceMotion ? .identity : .numericText())
                     .foregroundColor(DynamicIslandPalette.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -520,6 +590,7 @@ public struct DynamicIslandContainerView: View {
                 Text(meetingCountdownLabel(meeting))
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(reduceMotion ? .identity : .numericText())
                     .foregroundColor(DynamicIslandPalette.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -668,15 +739,22 @@ public struct DynamicIslandContainerView: View {
             Image(systemName: "sparkles")
                 .foregroundColor(Color.omniAccent)
                 .font(.system(size: 8.5, weight: .bold))
+                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
         } else if isVoiceRecording {
             HStack(spacing: 1.5) {
-                ForEach(0..<3) { index in
+                ForEach(0..<3, id: \.self) { index in
                     RoundedRectangle(cornerRadius: 1)
                         .fill(Color.omniAccent)
-                        .frame(width: 2, height: max(4, CGFloat(liveAudioLevel * 16) + CGFloat(index * 2)))
+                        .frame(
+                            width: 2,
+                            height: reduceMotion
+                                ? CGFloat(5 + (index % 2) * 3)
+                                : max(4, CGFloat(liveAudioLevel * 16) + CGFloat(index * 2))
+                        )
                 }
             }
             .frame(height: 12)
+            .accessibilityHidden(true)
         } else if isCursorDictating {
             Image(systemName: "text.cursor")
                 .foregroundColor(Color.omniAccent)
@@ -702,26 +780,32 @@ public struct DynamicIslandContainerView: View {
     
     private var expandedView: some View {
         let expandedShape = DynamicIslandNotchShape(topCurveRadius: 10, bottomCornerRadius: 24)
+        let topPadding: CGFloat = controller.hasNotch ? 10 : 12
+        let headerMinHeight: CGFloat = controller.hasNotch ? max(28, controller.activeNotchRect.height - 8) : 28
+        let chromeOverhead: CGFloat = topPadding + headerMinHeight + 12 + 16 + 14 + 2
+        let maxBodyHeight = max(120, controller.maxExpandedContentHeight - max(76, ceil(chromeOverhead)))
+        
         return VStack(spacing: 12) {
-            // Header Bar (splits cleanly around physical notch when present)
+            // Header Bar (splits cleanly around physical notch when present and remains pinned at top)
             headerBar
+                .frame(minHeight: headerMinHeight)
             
-            // Content Card: Switches based on Active Gate Request vs Normal Assistant State
-            if let request = policyGate.activeRequest {
-                approvalCard(request)
-            } else {
-                standardAssistantBody
-            }
+            // Content Card: bounded cleanly below headerBar so neither header nor bottom curves ever clip
+            boundedExpandedBody(maxBodyHeight: maxBodyHeight)
         }
         .padding(.horizontal, 22)
-        .padding(.top, controller.hasNotch ? 8 : 12)
+        .padding(.top, topPadding)
         .padding(.bottom, 16)
         .frame(width: controller.expandedContentWidth)
         .background(
             ZStack(alignment: .top) {
-                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+                if !reduceTransparency {
+                    VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+                }
                 LinearGradient(
-                    colors: [Color.black.opacity(0.98), DynamicIslandPalette.surface],
+                    colors: reduceTransparency
+                        ? [DynamicIslandPalette.opaqueSurface, DynamicIslandPalette.opaqueSurface]
+                        : [Color.black.opacity(0.98), DynamicIslandPalette.surface],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -729,26 +813,91 @@ public struct DynamicIslandContainerView: View {
             .clipShape(expandedShape)
             .overlay(
                 expandedShape
-                    .inset(by: 0.5)
-                    .stroke(DynamicIslandPalette.surfaceStroke, lineWidth: 1)
+                    .inset(by: 0.75)
+                    .stroke(
+                        LinearGradient(
+                            colors: [
+                                DynamicIslandPalette.specularHighlight.opacity(increaseContrast ? 0.95 : 0.75),
+                                Color.clear,
+                                Color.clear
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
             )
-            .shadow(color: Color.black.opacity(0.50), radius: 12, y: 5)
+            .overlay(
+                expandedShape
+                    .inset(by: 0.5)
+                    .stroke(
+                        increaseContrast ? DynamicIslandPalette.highContrastSurfaceStroke : DynamicIslandPalette.surfaceStroke,
+                        lineWidth: increaseContrast ? 1.5 : 1
+                    )
+            )
+            .shadow(color: Color.black.opacity(increaseContrast ? 0.65 : 0.50), radius: increaseContrast ? 8 : 12, y: 5)
         )
         .padding(.bottom, 14)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(key: IslandHeightPreferenceKey.self, value: proxy.size.height + 2)
             }
         )
+        .onPreferenceChange(ExpandedBodyHeightPreferenceKey.self) { newHeight in
+            DispatchQueue.main.async {
+                if abs(measuredExpandedBodyHeight - newHeight) > 1 {
+                    measuredExpandedBodyHeight = newHeight
+                }
+            }
+        }
+    }
+    
+    @ViewBuilder
+    private func boundedExpandedBody(maxBodyHeight: CGFloat) -> some View {
+        let isOverflowing = measuredExpandedBodyHeight > maxBodyHeight
+        let resolvedHeight = min(
+            max(measuredExpandedBodyHeight > 0 ? measuredExpandedBodyHeight : 120, 100),
+            maxBodyHeight
+        )
+        
+        ScrollView(.vertical, showsIndicators: isOverflowing) {
+            expandedBodyMeasurer
+        }
+        .scrollDisabled(!isOverflowing)
+        .frame(height: resolvedHeight)
+    }
+    
+    private var expandedBodyMeasurer: some View {
+        expandedBodyContent
+            .fixedSize(horizontal: false, vertical: true)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: ExpandedBodyHeightPreferenceKey.self, value: geo.size.height)
+                }
+            )
+    }
+    
+    @ViewBuilder
+    private var expandedBodyContent: some View {
+        if let request = policyGate.activeRequest {
+            approvalCard(request)
+        } else {
+            standardAssistantBody
+        }
     }
     
     private var headerBar: some View {
-        HStack {
+        let strokeColor = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 0.8
+        return HStack {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
                     .symbolRenderingMode(.hierarchical)
                     .foregroundColor(Color.omniAccent)
                     .font(.system(size: 13, weight: .bold))
+                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && (viewModel.status == .processing || isVoiceRecording))
+                    .accessibilityHidden(true)
                 
                 Text(controller.hasNotch ? "OmniDesk" : "OmniDesk Assistant")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
@@ -775,10 +924,14 @@ public struct DynamicIslandContainerView: View {
                         .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
+                        .overlay(Circle().stroke(strokeColor, lineWidth: strokeWidth))
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help("Toggle microphone listening (⌥⇧M)")
+                .accessibilityLabel(activationEngine.isMuted ? "Unmute microphone" : "Mute microphone")
+                .accessibilityValue(activationEngine.isMuted ? "Muted" : "Active")
+                .accessibilityHint("Toggles hands-free microphone listening using Option Shift M")
                 
                 // Dashboard & Tasks button
                 Button(action: openDashboard) {
@@ -788,10 +941,14 @@ public struct DynamicIslandContainerView: View {
                         .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
+                        .overlay(Circle().stroke(strokeColor, lineWidth: strokeWidth))
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
+                .keyboardShortcut("d", modifiers: .command)
                 .help("Open Dashboard & Tasks (⌘D)")
+                .accessibilityLabel("Open Dashboard and Tasks")
+                .accessibilityHint("Opens the OmniDesk Dashboard window")
                 
                 // Settings button
                 Button(action: openSettings) {
@@ -801,10 +958,13 @@ public struct DynamicIslandContainerView: View {
                         .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
+                        .overlay(Circle().stroke(strokeColor, lineWidth: strokeWidth))
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help("Settings & Customization")
+                .accessibilityLabel("Settings and Customization")
+                .accessibilityHint("Opens the OmniDesk Settings window")
                 
                 // Collapse button
                 Button(action: { controller.setExpanded(false, reason: .collapsed) }) {
@@ -814,26 +974,33 @@ public struct DynamicIslandContainerView: View {
                         .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
+                        .overlay(Circle().stroke(strokeColor, lineWidth: strokeWidth))
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
-                .keyboardShortcut(.escape, modifiers: [])
+                .buttonStyle(OmniTactileButtonStyle())
+                .keyboardShortcut(policyGate.activeRequest == nil ? KeyboardShortcut(.escape, modifiers: []) : nil)
                 .help("Collapse Island (Esc)")
+                .accessibilityLabel("Collapse Dynamic Island")
+                .accessibilityHint("Collapses the Dynamic Island back to the notch using Escape")
             }
         }
-        .frame(minHeight: controller.hasNotch ? max(28, controller.activeNotchRect.height - 8) : 28)
     }
     
     // MARK: - Approval Card View
     
     private func approvalCard(_ request: PendingConfirmationRequest) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let strokeColor = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return VStack(alignment: .leading, spacing: 10) {
             // Header with Risk & Timeout Countdown
             HStack {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.shield.fill")
                         .symbolRenderingMode(.multicolor)
                         .font(.system(size: 15))
+                        .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && request.timeoutRemaining <= 10)
+                        .accessibilityHidden(true)
                     
                     Text("Action Approval Required")
                         .font(.system(size: 12, weight: .bold, design: .rounded))
@@ -846,14 +1013,21 @@ public struct DynamicIslandContainerView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "timer")
                         .font(.system(size: 9))
+                        .accessibilityHidden(true)
                     Text("\(request.timeoutRemaining)s")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: request.timeoutRemaining)
                 }
                 .foregroundColor(request.timeoutRemaining <= 10 ? Color.omniRed : Color.omniAmber)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(DynamicIslandPalette.controlFill)
                 .clipShape(Capsule())
+                .overlay(Capsule().stroke(strokeColor, lineWidth: increaseContrast ? 1.5 : 0.8))
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Expires in \(request.timeoutRemaining) seconds")
                 
                 Text(request.riskLevel.rawValue.uppercased())
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -862,6 +1036,8 @@ public struct DynamicIslandContainerView: View {
                     .background(Color.omniRed.opacity(0.24))
                     .foregroundColor(Color.omniRed)
                     .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.omniRed.opacity(increaseContrast ? 0.7 : 0.35), lineWidth: strokeWidth))
+                    .accessibilityLabel("Risk level \(request.riskLevel.rawValue)")
             }
             
             // Description & Tool
@@ -883,6 +1059,7 @@ public struct DynamicIslandContainerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(DynamicIslandPalette.inputFill)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(strokeColor, lineWidth: strokeWidth))
             }
             
             // Parameter Editor Toggle / View
@@ -895,10 +1072,29 @@ public struct DynamicIslandContainerView: View {
                     TextEditor(text: $editedArgumentsText)
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
+                        .focused($isArgumentsEditorFocused)
                         .frame(height: 55)
                         .padding(4)
                         .background(Color.black.opacity(0.55))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(argumentEditError != nil ? Color.omniRed : strokeColor, lineWidth: strokeWidth)
+                        )
+                        .accessibilityLabel("Tool arguments JSON editor")
+                        .onChange(of: editedArgumentsText) { _, _ in
+                            if argumentEditError != nil {
+                                argumentEditError = nil
+                            }
+                        }
+                    
+                    if let argumentEditError {
+                        Text(argumentEditError)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(Color.omniRed)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("JSON syntax error: \(argumentEditError)")
+                    }
                 }
             }
             
@@ -909,28 +1105,33 @@ public struct DynamicIslandContainerView: View {
                     Text("Deny (⎋)")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, minHeight: 28)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(strokeColor, lineWidth: strokeWidth))
                         .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 6))
                 .keyboardShortcut(.escape, modifiers: [])
+                .accessibilityLabel("Deny \(request.toolName)")
+                .accessibilityHint("Cancels the requested action using Escape")
                 
                 // Edit Button
                 Button(action: toggleEditMode) {
                     Text(isEditingArguments ? "Done" : "Edit (E)")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(Color.omniAccent)
+                        .foregroundColor(DynamicIslandPalette.textPrimary)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Color.omniAccent.opacity(0.20))
+                        .frame(minHeight: 28)
+                        .background(Color.omniAccent.opacity(0.26))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.omniAccent.opacity(increaseContrast ? 0.9 : 0.55), lineWidth: strokeWidth))
                         .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .buttonStyle(PlainButtonStyle())
-                .keyboardShortcut("e", modifiers: [])
+                .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 6))
+                .keyboardShortcut(isEditingArguments ? nil : KeyboardShortcut("e", modifiers: []))
+                .accessibilityLabel(isEditingArguments ? "Finish editing arguments" : "Edit arguments")
+                .accessibilityHint("Toggles the JSON argument editor")
                 
                 // Allow for Session (if reversible)
                 if request.allowsSessionWhitelist {
@@ -939,27 +1140,39 @@ public struct DynamicIslandContainerView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(DynamicIslandPalette.textSecondary)
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 7)
+                            .frame(minHeight: 28)
                             .background(DynamicIslandPalette.controlFill)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(strokeColor, lineWidth: strokeWidth))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 6))
+                    .accessibilityLabel("Allow for this session")
+                    .accessibilityHint("Approves this action and skips prompts for similar calls during the current session")
                 }
                 
                 // Approve Button
                 Button(action: commitApproval) {
-                    Text("Approve (⏎)")
+                    Text(isEditingArguments ? "Approve (⌘⏎)" : "Approve (⏎)")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(Color.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, minHeight: 28)
                         .background(Color.omniEmerald)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .buttonStyle(PlainButtonStyle())
-                .keyboardShortcut(.return, modifiers: [])
+                .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 6))
+                .keyboardShortcut(
+                    (isEditingArguments || isArgumentsEditorFocused)
+                        ? KeyboardShortcut(.return, modifiers: .command)
+                        : KeyboardShortcut(.return, modifiers: [])
+                )
+                .accessibilityLabel("Approve \(request.toolName)")
+                .accessibilityHint(
+                    isEditingArguments
+                        ? "Validates edited JSON and authorizes the requested action using Command Return"
+                        : "Authorizes and executes the requested action using Return"
+                )
             }
             
             // Hands-Free Speech Cue
@@ -967,6 +1180,7 @@ public struct DynamicIslandContainerView: View {
                 Image(systemName: "mic.fill")
                     .font(.system(size: 8))
                     .foregroundColor(Color.omniAccent)
+                    .accessibilityHidden(true)
                 Text("Say \"Confirm\" or \"Cancel\" to respond hands-free")
                     .font(.system(size: 9))
                     .foregroundColor(DynamicIslandPalette.textMuted)
@@ -977,24 +1191,35 @@ public struct DynamicIslandContainerView: View {
     }
     
     private func toggleEditMode() {
+        argumentEditError = nil
         if !isEditingArguments, let req = policyGate.activeRequest {
             if let data = try? JSONSerialization.data(withJSONObject: req.arguments, options: [.prettyPrinted]),
                let str = String(data: data, encoding: .utf8) {
                 editedArgumentsText = str
             }
             isEditingArguments = true
+            DispatchQueue.main.async {
+                isArgumentsEditorFocused = true
+            }
         } else {
+            isArgumentsEditorFocused = false
             isEditingArguments = false
         }
     }
     
     private func commitApproval() {
-        if isEditingArguments,
-           let data = editedArgumentsText.data(using: .utf8),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+        if isEditingArguments {
+            guard let data = editedArgumentsText.data(using: .utf8),
+                  let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                argumentEditError = "Invalid JSON object — fix syntax before approving."
+                return
+            }
+            argumentEditError = nil
+            isArgumentsEditorFocused = false
             policyGate.resolveActiveRequestWithEdit(newArguments: json)
             isEditingArguments = false
         } else {
+            argumentEditError = nil
             policyGate.approveActiveRequest()
         }
     }
@@ -1002,7 +1227,10 @@ public struct DynamicIslandContainerView: View {
     // MARK: - Standard Assistant Body
     
     private var standardAssistantBody: some View {
-        VStack(spacing: 10) {
+        let baseStrokeColor = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return VStack(spacing: 10) {
             // Live Voice Visualizer Bar
             HStack(spacing: 8) {
                 Button(action: toggleVoiceRecording) {
@@ -1010,6 +1238,8 @@ public struct DynamicIslandContainerView: View {
                         Image(systemName: isVoiceRecording ? "stop.circle.fill" : "mic.fill")
                             .foregroundColor(isVoiceRecording ? Color.omniRed : Color.omniAccent)
                             .font(.system(size: 14))
+                            .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && isVoiceRecording)
+                            .accessibilityHidden(true)
                         
                         Text(isVoiceRecording ? "Stop Speaking" : "Click to Speak")
                             .font(.system(size: 11, weight: .semibold))
@@ -1017,26 +1247,35 @@ public struct DynamicIslandContainerView: View {
                         
                         if isVoiceRecording {
                             HStack(spacing: 2) {
-                                ForEach(0..<4) { idx in
+                                ForEach(0..<4, id: \.self) { idx in
                                     RoundedRectangle(cornerRadius: 1)
                                         .fill(Color.omniRed)
-                                        .frame(width: 2, height: max(4, CGFloat(liveAudioLevel * 16) + CGFloat(idx * 2)))
+                                        .frame(
+                                            width: 2,
+                                            height: reduceMotion
+                                                ? CGFloat(6 + (idx % 2) * 4)
+                                                : max(4, CGFloat(liveAudioLevel * 16) + CGFloat(idx * 2))
+                                        )
                                 }
                             }
                             .frame(height: 14)
+                            .accessibilityHidden(true)
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .frame(minHeight: 28)
                     .background(isVoiceRecording ? Color.omniRed.opacity(0.18) : DynamicIslandPalette.controlFill)
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(isVoiceRecording ? Color.omniRed.opacity(0.55) : DynamicIslandPalette.inputStroke, lineWidth: 1)
+                            .stroke(isVoiceRecording ? Color.omniRed.opacity(increaseContrast ? 0.85 : 0.55) : baseStrokeColor, lineWidth: strokeWidth)
                     )
                     .contentShape(Capsule())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
+                .accessibilityLabel(isVoiceRecording ? "Stop speaking" : "Click to speak")
+                .accessibilityValue(isVoiceRecording ? "Recording voice command" : "Idle")
+                .accessibilityHint(isVoiceRecording ? "Stops recording and processes your command" : "Starts voice command capture")
                 
                 Spacer()
                 
@@ -1064,7 +1303,7 @@ public struct DynamicIslandContainerView: View {
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(isCursorDictating ? Color.omniAccent.opacity(0.45) : Color.clear, lineWidth: 1)
+                            .stroke(isCursorDictating ? Color.omniAccent.opacity(increaseContrast ? 0.75 : 0.45) : Color.clear, lineWidth: strokeWidth)
                     )
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(statusMessage)
@@ -1103,20 +1342,22 @@ public struct DynamicIslandContainerView: View {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 18))
                         .foregroundColor(textInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? DynamicIslandPalette.textMuted : Color.omniAccent)
+                        .frame(width: 26, height: 26)
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .disabled(textInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .help("Send command (Return)")
                 .accessibilityLabel("Send command")
+                .accessibilityHint("Submits the typed command to OmniDesk")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
             .background(DynamicIslandPalette.inputFill)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isCommandFieldFocused ? Color.omniAccent.opacity(0.65) : DynamicIslandPalette.inputStroke, lineWidth: 1)
+                    .stroke(isCommandFieldFocused ? Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.65) : baseStrokeColor, lineWidth: strokeWidth)
             )
             
             // Active Error or Permission Banner
@@ -1125,6 +1366,7 @@ public struct DynamicIslandContainerView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
                         .foregroundColor(Color.omniAmber)
+                        .accessibilityHidden(true)
                     
                     Text(errorMsg)
                         .font(.system(size: 10, weight: .medium))
@@ -1138,13 +1380,16 @@ public struct DynamicIslandContainerView: View {
                             Text("Privacy")
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundColor(DynamicIslandPalette.textPrimary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 9)
+                                .frame(minHeight: 26)
                                 .background(Color.omniAccent.opacity(0.35))
                                 .clipShape(Capsule())
+                                .overlay(Capsule().stroke(Color.omniAccent.opacity(increaseContrast ? 0.85 : 0.4), lineWidth: strokeWidth))
                                 .contentShape(Capsule())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(OmniTactileButtonStyle())
+                        .accessibilityLabel("Open Privacy Settings")
+                        .accessibilityHint("Opens macOS Microphone Privacy preferences")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -1153,7 +1398,7 @@ public struct DynamicIslandContainerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(Color.omniAmber.opacity(0.35), lineWidth: 1)
+                        .stroke(Color.omniAmber.opacity(increaseContrast ? 0.65 : 0.35), lineWidth: strokeWidth)
                 )
             }
             
@@ -1167,6 +1412,8 @@ public struct DynamicIslandContainerView: View {
                     .padding(7)
                     .background(DynamicIslandPalette.inputFill)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(baseStrokeColor, lineWidth: strokeWidth))
+                    .accessibilityLabel("Live voice transcript: \(voiceService.recognizedText)")
             }
             
             // Compact Tool Execution Trace Strip
@@ -1213,7 +1460,10 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var contextControlsBar: some View {
-        HStack(spacing: 6) {
+        let baseStroke = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return HStack(spacing: 6) {
             Button(action: {
                 controller.pinExpansion()
                 viewModel.includeScreenContextByDefault.toggle()
@@ -1230,7 +1480,7 @@ public struct DynamicIslandContainerView: View {
                         .truncationMode(.tail)
                 }
                 .padding(.horizontal, 9)
-                .padding(.vertical, 4.5)
+                .frame(minHeight: 26)
                 .background(
                     ZStack {
                         DynamicIslandPalette.controlFill
@@ -1244,14 +1494,14 @@ public struct DynamicIslandContainerView: View {
                     Capsule()
                         .stroke(
                             viewModel.includeScreenContextByDefault
-                                ? Color.omniAccent.opacity(0.45)
-                                : DynamicIslandPalette.inputStroke,
-                            lineWidth: 1
+                                ? Color.omniAccent.opacity(increaseContrast ? 0.85 : 0.45)
+                                : baseStroke,
+                            lineWidth: strokeWidth
                         )
                 )
                 .contentShape(Capsule())
             }
-            .buttonStyle(PlainButtonStyle())
+            .buttonStyle(OmniTactileButtonStyle())
             .help(contextChipHelpText)
             .accessibilityLabel("Active screen context")
             .accessibilityValue(contextChipAccessibilityValue)
@@ -1277,7 +1527,7 @@ public struct DynamicIslandContainerView: View {
                     }
                 }
                 .padding(.horizontal, 9)
-                .padding(.vertical, 4.5)
+                .frame(minHeight: 26)
                 .background(
                     ZStack {
                         DynamicIslandPalette.controlFill
@@ -1291,14 +1541,14 @@ public struct DynamicIslandContainerView: View {
                     Capsule()
                         .stroke(
                             viewModel.attachScreenOCRForNextTurn
-                                ? Color.omniAccent.opacity(0.85)
-                                : DynamicIslandPalette.inputStroke,
-                            lineWidth: 1
+                                ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.85)
+                                : baseStroke,
+                            lineWidth: strokeWidth
                         )
                 )
                 .contentShape(Capsule())
             }
-            .buttonStyle(PlainButtonStyle())
+            .buttonStyle(OmniTactileButtonStyle())
             .layoutPriority(1)
             .help(viewModel.attachScreenOCRForNextTurn
                   ? "Window OCR armed for next command (click to disarm)"
@@ -1335,7 +1585,7 @@ public struct DynamicIslandContainerView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
+                .frame(minHeight: 26)
                 .background(
                     ZStack {
                         DynamicIslandPalette.controlFill
@@ -1349,14 +1599,14 @@ public struct DynamicIslandContainerView: View {
                     Capsule()
                         .stroke(
                             isCursorDictating
-                                ? Color.omniAccent.opacity(0.85)
-                                : DynamicIslandPalette.inputStroke,
-                            lineWidth: 1
+                                ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.85)
+                                : baseStroke,
+                            lineWidth: strokeWidth
                         )
                 )
                 .contentShape(Capsule())
             }
-            .buttonStyle(PlainButtonStyle())
+            .buttonStyle(OmniTactileButtonStyle())
             .layoutPriority(1)
             .help(isCursorDictating
                   ? "Finish dictating into \(cursorDictationTargetAppName ?? "Cursor") (⌥⇧D)"
@@ -1375,6 +1625,8 @@ public struct DynamicIslandContainerView: View {
         let timer = timerManager.activeTimer
         let isActive = timer != nil
         let accent: Color = timer.map(timerAccentColor) ?? DynamicIslandPalette.textSecondary
+        let baseStroke = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
         let iconName: String = {
             guard let timer else { return "timer" }
             switch timer.state {
@@ -1397,11 +1649,13 @@ public struct DynamicIslandContainerView: View {
                 Text(labelText)
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: timer?.remainingSeconds ?? 0)
                     .foregroundColor(isActive ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
                     .lineLimit(1)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 4.5)
+            .frame(minHeight: 26)
             .background(
                 ZStack {
                     DynamicIslandPalette.controlFill
@@ -1414,13 +1668,13 @@ public struct DynamicIslandContainerView: View {
             .overlay(
                 Capsule()
                     .stroke(
-                        isActive ? accent.opacity(0.75) : DynamicIslandPalette.inputStroke,
-                        lineWidth: 1
+                        isActive ? accent.opacity(increaseContrast ? 0.95 : 0.75) : baseStroke,
+                        lineWidth: strokeWidth
                     )
             )
             .contentShape(Capsule())
         }
-        .buttonStyle(PlainButtonStyle())
+        .buttonStyle(OmniTactileButtonStyle())
         .layoutPriority(1)
         .help(focusShortcutHelpText)
         .accessibilityLabel(focusShortcutAccessibilityLabel)
@@ -1490,6 +1744,9 @@ public struct DynamicIslandContainerView: View {
     private var liveActivityStrip: some View {
         let sources = availableLiveActivitySources
         let selectedSource = resolvedLiveActivitySource
+        let baseStroke = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         return VStack(alignment: .leading, spacing: 7) {
             if sources.count > 1 {
                 HStack(spacing: 5) {
@@ -1509,17 +1766,17 @@ public struct DynamicIslandContainerView: View {
                                     .foregroundColor(isSelected ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
                                     .lineLimit(1)
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 8)
+                            .frame(minWidth: 26, minHeight: 26)
                             .background(isSelected ? Color.omniAccent.opacity(0.22) : DynamicIslandPalette.controlFill)
                             .clipShape(Capsule())
                             .overlay(
                                 Capsule()
-                                    .stroke(isSelected ? Color.omniAccent.opacity(0.65) : DynamicIslandPalette.inputStroke, lineWidth: 1)
+                                    .stroke(isSelected ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.65) : baseStroke, lineWidth: strokeWidth)
                             )
                             .contentShape(Capsule())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(OmniTactileButtonStyle())
                         .accessibilityLabel("\(source.tabTitle) live activity")
                         .accessibilityValue(isSelected ? "Selected" : "Available")
                         .accessibilityHint("Shows \(source.tabTitle) controls in the live activity strip")
@@ -1553,12 +1810,14 @@ public struct DynamicIslandContainerView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                .stroke(baseStroke, lineWidth: strokeWidth)
         )
     }
     
     private func timerActivityCard(_ timer: FocusTimerSnapshot) -> some View {
         let accent = timerAccentColor(timer)
+        let baseStroke = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
         let iconName: String = {
             switch timer.state {
             case .running: return "timer"
@@ -1578,9 +1837,11 @@ public struct DynamicIslandContainerView: View {
             Image(systemName: iconName)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(accent)
-                .frame(width: 24, height: 24)
+                .frame(width: 26, height: 26)
                 .background(accent.opacity(0.16))
                 .clipShape(Circle())
+                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && timer.state == .running)
+                .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 1) {
                 Text(timer.label)
@@ -1600,6 +1861,8 @@ public struct DynamicIslandContainerView: View {
             Text(timer.formattedRemaining)
                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
                 .monospacedDigit()
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: timer.remainingSeconds)
                 .foregroundColor(timer.state == .completed ? Color.omniEmerald : DynamicIslandPalette.textPrimary)
                 .accessibilityLabel("Remaining time \(timer.formattedRemaining)")
             
@@ -1614,20 +1877,21 @@ public struct DynamicIslandContainerView: View {
                         }
                     }) {
                         Image(systemName: timer.state == .running ? "pause.fill" : "play.fill")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundColor(DynamicIslandPalette.textPrimary)
-                            .frame(width: 24, height: 24)
+                            .frame(width: 26, height: 26)
                             .background(DynamicIslandPalette.controlFill)
                             .clipShape(Circle())
                             .overlay(
                                 Circle()
-                                    .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                                    .stroke(baseStroke, lineWidth: strokeWidth)
                             )
                             .contentShape(Circle())
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .buttonStyle(OmniTactileButtonStyle())
                     .help(timer.state == .running ? "Pause timer" : "Resume timer")
                     .accessibilityLabel(timer.state == .running ? "Pause focus timer" : "Resume focus timer")
+                    .accessibilityValue(timer.state == .running ? "Running" : "Paused")
                     .accessibilityHint(timer.state == .running ? "Pauses the active countdown timer" : "Resumes the paused countdown timer")
                 }
                 
@@ -1639,16 +1903,16 @@ public struct DynamicIslandContainerView: View {
                         .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
                         .padding(.horizontal, 7)
-                        .frame(height: 24)
+                        .frame(minWidth: 28, minHeight: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Capsule())
                         .overlay(
                             Capsule()
-                                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                                .stroke(baseStroke, lineWidth: strokeWidth)
                         )
                         .contentShape(Capsule())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help("Add 5 minutes to timer")
                 .accessibilityLabel("Add 5 minutes")
                 .accessibilityHint("Extends the focus timer by five minutes")
@@ -1662,18 +1926,18 @@ public struct DynamicIslandContainerView: View {
                     }
                 }) {
                     Image(systemName: timer.state == .completed ? "xmark" : "stop.fill")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundColor(Color.omniRed)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                         .background(Color.omniRed.opacity(0.14))
                         .clipShape(Circle())
                         .overlay(
                             Circle()
-                                .stroke(Color.omniRed.opacity(0.35), lineWidth: 1)
+                                .stroke(Color.omniRed.opacity(increaseContrast ? 0.75 : 0.35), lineWidth: strokeWidth)
                         )
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help(timer.state == .completed ? "Dismiss completed timer" : "Stop timer")
                 .accessibilityLabel(timer.state == .completed ? "Dismiss completed timer" : "Stop focus timer")
                 .accessibilityHint(timer.state == .completed ? "Clears the completed timer notification" : "Stops and clears the active focus timer")
@@ -1682,6 +1946,8 @@ public struct DynamicIslandContainerView: View {
     }
     
     private func mediaActivityCard(_ media: NowPlayingSnapshot) -> some View {
+        let baseStroke = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
         let subtitle: String = {
             if let artist = media.artist, !artist.isEmpty {
                 return "\(artist) • \(media.playerName)"
@@ -1707,9 +1973,10 @@ public struct DynamicIslandContainerView: View {
                     Image(systemName: media.isGenericSystemAudio ? "waveform" : "music.note")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .accessibilityHidden(true)
                 }
             }
-            .frame(width: 24, height: 24)
+            .frame(width: 26, height: 26)
             
             VStack(alignment: .leading, spacing: 1) {
                 Text(media.title)
@@ -1735,16 +2002,16 @@ public struct DynamicIslandContainerView: View {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
                         .overlay(
                             Circle()
-                                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                                .stroke(baseStroke, lineWidth: strokeWidth)
                         )
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help("Previous track")
                 .accessibilityLabel("Previous track")
                 .accessibilityHint("Skips to the previous media track")
@@ -1756,18 +2023,19 @@ public struct DynamicIslandContainerView: View {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .background(isPlaying ? Color.omniEmerald.opacity(0.22) : DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
                         .overlay(
                             Circle()
-                                .stroke(isPlaying ? Color.omniEmerald.opacity(0.55) : DynamicIslandPalette.inputStroke, lineWidth: 1)
+                                .stroke(isPlaying ? Color.omniEmerald.opacity(increaseContrast ? 0.85 : 0.55) : baseStroke, lineWidth: strokeWidth)
                         )
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help(isPlaying ? "Pause media" : "Play media")
                 .accessibilityLabel(isPlaying ? "Pause playback" : "Play playback")
+                .accessibilityValue(isPlaying ? "Playing \(media.title)" : "Paused \(media.title)")
                 .accessibilityHint("Toggles active desktop media playback")
                 
                 Button(action: {
@@ -1777,16 +2045,16 @@ public struct DynamicIslandContainerView: View {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundColor(DynamicIslandPalette.textPrimary)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
                         .overlay(
                             Circle()
-                                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                                .stroke(baseStroke, lineWidth: strokeWidth)
                         )
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help("Next track")
                 .accessibilityLabel("Next track")
                 .accessibilityHint("Skips to the next media track")
@@ -1796,18 +2064,18 @@ public struct DynamicIslandContainerView: View {
                     Task { await mediaMonitor.syncRunningPlayersMetadata() }
                 }) {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundColor(DynamicIslandPalette.textSecondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 26, height: 26)
                         .background(DynamicIslandPalette.controlFill)
                         .clipShape(Circle())
                         .overlay(
                             Circle()
-                                .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                                .stroke(baseStroke, lineWidth: strokeWidth)
                         )
                         .contentShape(Circle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help("Sync Music / Spotify track metadata")
                 .accessibilityLabel("Sync media metadata")
                 .accessibilityHint("Refreshes track title and artist from running Music or Spotify players")
@@ -1818,14 +2086,17 @@ public struct DynamicIslandContainerView: View {
     private func meetingActivityCard(_ meeting: UpcomingMeetingSnapshot) -> some View {
         let countdown = meetingCountdownLabel(meeting)
         let isNow = (countdown == "Now")
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
         
         return HStack(spacing: 8) {
             Image(systemName: "calendar.badge.clock")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundColor(isNow ? Color.omniEmerald : Color.omniAmber)
-                .frame(width: 24, height: 24)
+                .frame(width: 26, height: 26)
                 .background((isNow ? Color.omniEmerald : Color.omniAmber).opacity(0.16))
                 .clipShape(Circle())
+                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && isNow)
+                .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 1) {
                 Text(meeting.title)
@@ -1848,6 +2119,8 @@ public struct DynamicIslandContainerView: View {
             Text(countdown)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .monospacedDigit()
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: countdown)
                 .foregroundColor(isNow ? Color.omniEmerald : Color.omniAmber)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
@@ -1855,7 +2128,7 @@ public struct DynamicIslandContainerView: View {
                 .clipShape(Capsule())
                 .overlay(
                     Capsule()
-                        .stroke((isNow ? Color.omniEmerald : Color.omniAmber).opacity(0.45), lineWidth: 1)
+                        .stroke((isNow ? Color.omniEmerald : Color.omniAmber).opacity(increaseContrast ? 0.85 : 0.45), lineWidth: strokeWidth)
                 )
                 .accessibilityLabel("Starts \(countdown)")
             
@@ -1871,13 +2144,13 @@ public struct DynamicIslandContainerView: View {
                             .font(.system(size: 10, weight: .bold, design: .rounded))
                     }
                     .foregroundColor(Color.black)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4.5)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 26, minHeight: 26)
                     .background(Color.omniEmerald)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .help("Open meeting link in browser")
                 .accessibilityLabel("Join \(meeting.title)")
                 .accessibilityHint("Opens the HTTPS meeting link in your browser")
@@ -1887,6 +2160,9 @@ public struct DynamicIslandContainerView: View {
     
     private var assistantReplyCard: some View {
         let trimmedReply = viewModel.latestAssistantReply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseStroke = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 HStack(spacing: 5) {
@@ -1914,7 +2190,7 @@ public struct DynamicIslandContainerView: View {
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                            .stroke(baseStroke, lineWidth: strokeWidth)
                     )
                 }
                 
@@ -1922,7 +2198,7 @@ public struct DynamicIslandContainerView: View {
                 
                 Button(action: {
                     controller.pinExpansion()
-                    withAnimation(.easeInOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                         viewModel.resetConversation()
                     }
                 }) {
@@ -1934,16 +2210,16 @@ public struct DynamicIslandContainerView: View {
                     }
                     .foregroundColor(DynamicIslandPalette.textSecondary)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
+                    .frame(minHeight: 26)
                     .background(DynamicIslandPalette.controlFill)
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                            .stroke(baseStroke, lineWidth: strokeWidth)
                     )
                     .contentShape(Capsule())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle())
                 .keyboardShortcut("k", modifiers: .command)
                 .help("Clear conversation history")
                 .accessibilityLabel("New Chat")
@@ -1972,11 +2248,13 @@ public struct DynamicIslandContainerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                        .stroke(baseStroke, lineWidth: strokeWidth)
                 )
                 .onPreferenceChange(ReplyContentHeightPreferenceKey.self) { newHeight in
-                    if abs(measuredReplyHeight - newHeight) > 0.5 {
-                        measuredReplyHeight = newHeight
+                    DispatchQueue.main.async {
+                        if abs(measuredReplyHeight - newHeight) > 0.5 {
+                            measuredReplyHeight = newHeight
+                        }
                     }
                 }
                 .accessibilityLabel("Assistant reply")
@@ -1991,7 +2269,7 @@ public struct DynamicIslandContainerView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(DynamicIslandPalette.inputStroke, lineWidth: 1)
+                            .stroke(baseStroke, lineWidth: strokeWidth)
                     )
             }
         }
@@ -2159,21 +2437,25 @@ struct AgentToolTraceStrip: View {
             }
         }
         
-        func pillStroke(success: Bool) -> Color {
+        func pillStroke(success: Bool, increaseContrast: Bool = false) -> Color {
             if !success {
-                return Color.omniRed.opacity(0.45)
+                return Color.omniRed.opacity(increaseContrast ? 0.85 : 0.45)
             }
             switch self {
-            case .dynamicIsland: return DynamicIslandPalette.inputStroke
-            case .dashboard: return Color.omniBorder
+            case .dynamicIsland:
+                return increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+            case .dashboard:
+                return increaseContrast ? Color.omniBorderHover : Color.omniBorder
             }
         }
     }
     
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let steps: [AgentToolTraceStep]
     let style: Style
     
     var body: some View {
+        let increaseContrast = (colorSchemeContrast == .increased)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(steps) { step in
@@ -2198,7 +2480,7 @@ struct AgentToolTraceStrip: View {
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(style.pillStroke(success: step.success), lineWidth: 1)
+                            .stroke(style.pillStroke(success: step.success, increaseContrast: increaseContrast), lineWidth: increaseContrast ? 1.5 : 1)
                     )
                     .help("\(step.toolName) — \(step.summary)")
                     .accessibilityElement(children: .combine)

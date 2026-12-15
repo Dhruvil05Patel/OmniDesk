@@ -9,10 +9,20 @@ import SwiftUI
 
 struct TaskListView: View {
     @ObservedObject var viewModel: MainViewModel
+    var onInputFocusChanged: ((Bool) -> Void)? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var newTaskTitle: String = ""
     @FocusState private var isInputFieldFocused: Bool
     
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+    
     var body: some View {
+        let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         VStack(alignment: .leading, spacing: 14) {
             // Header
             HStack(alignment: .center) {
@@ -21,6 +31,7 @@ struct TaskListView: View {
                         .symbolRenderingMode(.hierarchical)
                         .font(.system(size: 14, weight: .medium))
                         .foregroundColor(Color.omniAccent)
+                        .accessibilityHidden(true)
                     
                     Text("TASKS & ACTIONS")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -29,27 +40,36 @@ struct TaskListView: View {
                     
                     Text("\(viewModel.tasks.count)")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: viewModel.tasks.count)
                         .foregroundColor(Color.omniTextPrimary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.omniPillBackground)
                         .clipShape(Capsule())
+                        .overlay(Capsule().stroke(strokeColor, lineWidth: increaseContrast ? 1.0 : 0.0))
+                        .accessibilityLabel("\(viewModel.tasks.count) \(viewModel.tasks.count == 1 ? "task" : "tasks")")
                 }
                 
                 Spacer()
                 
                 if !viewModel.tasks.isEmpty {
                     Button(action: {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                             viewModel.tasks.removeAll()
                         }
                     }) {
                         Text("Clear All")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(Color.omniTextSecondary)
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 26)
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    .buttonStyle(PlainButtonStyle())
-                    .focusable(false)
+                    .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 6))
+                    .accessibilityLabel("Clear all tasks")
+                    .accessibilityHint("Removes all tasks from the list")
                 }
             }
             
@@ -59,12 +79,15 @@ struct TaskListView: View {
                     .symbolRenderingMode(.hierarchical)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(Color.omniTextMuted)
+                    .accessibilityHidden(true)
                 
                 TextField("Add task manually...", text: $newTaskTitle)
                     .textFieldStyle(PlainTextFieldStyle())
                     .font(.system(size: 13, weight: .regular))
                     .foregroundColor(Color.omniTextPrimary)
                     .focused($isInputFieldFocused)
+                    .accessibilityLabel("New task title")
+                    .accessibilityHint("Type a task title and press Return to add it")
                     .onSubmit {
                         commitManualTask()
                     }
@@ -72,18 +95,24 @@ struct TaskListView: View {
                 if !newTaskTitle.isEmpty {
                     Button(action: commitManualTask) {
                         KeyboardShortcutBadge(shortcut: "↵")
+                            .frame(minWidth: 26, minHeight: 26)
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    .buttonStyle(PlainButtonStyle())
-                    .focusable(false)
+                    .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 6))
+                    .accessibilityLabel("Add task")
+                    .accessibilityHint("Adds the typed task to your task list")
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.vertical, 7)
             .background(Color.omniInputSurface)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isInputFieldFocused ? Color.omniAccent.opacity(0.5) : Color.omniBorder, lineWidth: 1)
+                    .stroke(
+                        isInputFieldFocused ? Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.50) : strokeColor,
+                        lineWidth: strokeWidth
+                    )
             )
             
             // Task List or Empty State
@@ -94,6 +123,7 @@ struct TaskListView: View {
                         .font(.system(size: 26, weight: .light))
                         .foregroundColor(Color.omniTextMuted)
                         .padding(.top, 14)
+                        .accessibilityHidden(true)
                     
                     Text("No pending tasks")
                         .font(.system(size: 13, weight: .medium))
@@ -109,7 +139,7 @@ struct TaskListView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.omniBorder, lineWidth: 1)
+                        .stroke(strokeColor, lineWidth: strokeWidth)
                 )
             } else {
                 ScrollView {
@@ -128,6 +158,12 @@ struct TaskListView: View {
             }
         }
         .minimalCard(padding: 18, cornerRadius: 14)
+        .onChange(of: isInputFieldFocused) { _, focused in
+            onInputFocusChanged?(focused)
+        }
+        .onDisappear {
+            onInputFocusChanged?(false)
+        }
     }
     
     private func commitManualTask() {
@@ -143,7 +179,13 @@ private struct MinimalTaskRow: View {
     let onToggle: () -> Void
     let onDelete: () -> Void
     
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isHovered: Bool = false
+    
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+    }
     
     var body: some View {
         HStack(spacing: 10) {
@@ -153,9 +195,13 @@ private struct MinimalTaskRow: View {
                     .symbolRenderingMode(.hierarchical)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(task.isCompleted ? Color.omniEmerald : Color.omniTextMuted)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Circle())
             }
-            .buttonStyle(PlainButtonStyle())
-            .focusable(false)
+            .buttonStyle(OmniTactileButtonStyle())
+            .accessibilityLabel(task.title)
+            .accessibilityValue(task.isCompleted ? "Completed" : "Incomplete")
+            .accessibilityHint("Toggles completion status for this task")
             
             // Title & Chips
             VStack(alignment: .leading, spacing: 3) {
@@ -190,25 +236,30 @@ private struct MinimalTaskRow: View {
             
             Spacer()
             
-            // Delete action on hover
-            if isHovered {
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 12))
-                        .foregroundColor(Color.omniRed)
-                }
-                .buttonStyle(PlainButtonStyle())
-                .focusable(false)
-                .transition(.opacity)
+            // Persistently accessible delete action (visible without hover dependency)
+            Button(action: onDelete) {
+                Image(systemName: "trash")
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color.omniRed)
+                    .frame(width: 26, height: 26)
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
+            .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 6))
+            .opacity(isHovered ? 1.0 : (increaseContrast ? 0.72 : 0.35))
+            .help("Delete task")
+            .accessibilityLabel("Delete task \(task.title)")
+            .accessibilityHint("Removes this task from your list")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .background(isHovered ? Color.omniPillBackground : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .accessibilityAction(named: "Delete task") {
+            onDelete()
+        }
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.12)) {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.12)) {
                 isHovered = hovering
             }
         }

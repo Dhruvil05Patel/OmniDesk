@@ -10,12 +10,25 @@ import SwiftUI
 /// Modal overlay rendered when a high-risk or destructive action requires explicit human authorization.
 public struct ActionConfirmationModalView: View {
     @ObservedObject var policyGate: SafetyPolicyGate
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     
-    public init(policyGate: SafetyPolicyGate = .shared) {
+    public init(policyGate: SafetyPolicyGate) {
         self.policyGate = policyGate
     }
     
+    public init() {
+        self.policyGate = .shared
+    }
+    
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+    
     public var body: some View {
+        let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         if let request = policyGate.activeRequest {
             ZStack {
                 // Dimmed glassmorphic backdrop blocking background interactions
@@ -25,6 +38,7 @@ public struct ActionConfirmationModalView: View {
                     .onTapGesture {
                         // Prevent dismissing by tapping outside to enforce explicit choice
                     }
+                    .accessibilityHidden(true)
                 
                 // Centered Confirmation Dialog Card
                 VStack(alignment: .leading, spacing: 16) {
@@ -33,6 +47,8 @@ public struct ActionConfirmationModalView: View {
                         Image(systemName: "exclamationmark.shield.fill")
                             .symbolRenderingMode(.multicolor)
                             .font(.system(size: 26))
+                            .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
+                            .accessibilityHidden(true)
                         
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Action Authorization Required")
@@ -55,8 +71,9 @@ public struct ActionConfirmationModalView: View {
                             .clipShape(Capsule())
                             .overlay(
                                 Capsule()
-                                    .stroke(riskBadgeBorderColor(for: request.riskLevel), lineWidth: 1)
+                                    .stroke(riskBadgeBorderColor(for: request.riskLevel), lineWidth: strokeWidth)
                             )
+                            .accessibilityLabel("Risk level: \(request.riskLevel.rawValue)")
                     }
                     
                     Divider()
@@ -93,7 +110,7 @@ public struct ActionConfirmationModalView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(Color.omniBorder, lineWidth: 1)
+                                    .stroke(strokeColor, lineWidth: strokeWidth)
                             )
                         
                         // Hands-free voice confirmation badge
@@ -101,6 +118,7 @@ public struct ActionConfirmationModalView: View {
                             Image(systemName: "mic.fill")
                                 .font(.system(size: 9))
                                 .foregroundColor(Color.omniAccent)
+                                .accessibilityHidden(true)
                             Text("Say \"Confirm\" or \"Cancel\" to respond hands-free")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundColor(Color.omniTextSecondary)
@@ -139,7 +157,7 @@ public struct ActionConfirmationModalView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(Color.omniBorder, lineWidth: 1)
+                                    .stroke(strokeColor, lineWidth: strokeWidth)
                             )
                         }
                     }
@@ -159,16 +177,19 @@ public struct ActionConfirmationModalView: View {
                             }
                             .foregroundColor(Color.omniTextSecondary)
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
+                            .frame(minHeight: 30)
                             .background(Color.omniPillBackground)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(Color.omniBorder, lineWidth: 1)
+                                    .stroke(strokeColor, lineWidth: strokeWidth)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 8))
                         .keyboardShortcut(.cancelAction)
+                        .accessibilityLabel("Cancel and deny \(request.toolName)")
+                        .accessibilityHint("Rejects the requested action using Escape")
                         
                         Spacer()
                         
@@ -180,28 +201,53 @@ public struct ActionConfirmationModalView: View {
                                     .font(.system(size: 11))
                                 Text("Authorize Action")
                                     .font(.system(size: 12, weight: .semibold))
-                                KeyboardShortcutBadge(shortcut: "↵")
+                                Text("↵")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(Color.black.opacity(0.22))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .stroke(Color.white.opacity(increaseContrast ? 0.65 : 0.25), lineWidth: increaseContrast ? 1 : 0.6)
+                                    )
                             }
                             .foregroundColor(.white)
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 7)
-                            .background(Color.omniRed)
+                            .frame(minHeight: 30)
+                            .background(Color.omniDestructiveFill)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .shadow(color: Color.omniRed.opacity(0.35), radius: 6, y: 2)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(increaseContrast ? Color.white.opacity(0.65) : Color.clear, lineWidth: strokeWidth)
+                            )
+                            .shadow(color: Color.omniDestructiveFill.opacity(0.35), radius: 6, y: 2)
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 8))
                         .keyboardShortcut(.defaultAction)
+                        .accessibilityLabel("Authorize \(request.toolName)")
+                        .accessibilityHint("Approves and executes the requested action using Return")
                     }
                 }
                 .padding(20)
-                .frame(width: 480)
+                .frame(minWidth: 420, idealWidth: 480, maxWidth: 520)
                 .background(Color.omniCardSurface)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.omniBorderHover, lineWidth: 1)
+                        .stroke(
+                            increaseContrast ? Color.omniTextSecondary.opacity(0.65) : Color.omniBorderHover,
+                            lineWidth: strokeWidth
+                        )
                 )
                 .shadow(color: Color.black.opacity(0.25), radius: 24, y: 12)
+                .padding(.horizontal, 24)
+                .accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape) {
+                    policyGate.rejectActiveRequest()
+                }
             }
         }
     }
@@ -229,13 +275,14 @@ public struct ActionConfirmationModalView: View {
     }
     
     private func riskBadgeBorderColor(for level: ActionRiskLevel) -> Color {
+        let opacity: Double = increaseContrast ? 0.75 : 0.3
         switch level {
         case .destructiveOrOutbound:
-            return Color.omniRed.opacity(0.3)
+            return Color.omniRed.opacity(opacity)
         case .reversibleWrite:
-            return Color.omniAmber.opacity(0.3)
+            return Color.omniAmber.opacity(opacity)
         case .safeReadOnly:
-            return Color.omniEmerald.opacity(0.3)
+            return Color.omniEmerald.opacity(opacity)
         }
     }
 }

@@ -14,9 +14,25 @@ struct DashboardView: View {
     @ObservedObject private var viewModel: MainViewModel = .shared
     @ObservedObject private var themeManager = ThemeManager.shared
     @ObservedObject private var policyGate = SafetyPolicyGate.shared
-    @State private var showSettingsSheet: Bool = false
+    @ObservedObject private var timerManager: FocusTimerManager = .shared
+    @ObservedObject private var mediaMonitor: MediaPlaybackMonitor = .shared
+    
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @State private var isTaskInputFocused: Bool = false
+    
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+    
+    private var hasActiveLiveActivity: Bool {
+        timerManager.activeTimer != nil || mediaMonitor.nowPlaying?.isActive == true
+    }
     
     var body: some View {
+        let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         VStack(spacing: 0) {
             // Minimalist Top Window Bar (Includes space for macOS traffic lights)
             HStack(alignment: .center) {
@@ -25,6 +41,7 @@ struct DashboardView: View {
                         .symbolRenderingMode(.hierarchical)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(Color.omniAccent)
+                        .accessibilityHidden(true)
                     
                     Text("OmniDesk")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
@@ -41,6 +58,7 @@ struct DashboardView: View {
                             .fill(Color.omniEmerald)
                             .frame(width: 6, height: 6)
                             .shadow(color: Color.omniEmerald.opacity(0.5), radius: 3)
+                            .accessibilityHidden(true)
                         
                         Text("Groq Cloud Ready")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -52,30 +70,30 @@ struct DashboardView: View {
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(Color.omniBorder, lineWidth: 1)
+                            .stroke(strokeColor, lineWidth: strokeWidth)
                     )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Inference backend status: Groq Cloud Ready")
                     
-                    // Settings Button
-                    Button(action: { showSettingsSheet.toggle() }) {
+                    // Settings Button (opens dedicated SettingsWindowController consistently with ⌘, and Dynamic Island)
+                    Button(action: { SettingsWindowController.shared.show() }) {
                         Image(systemName: "gearshape")
                             .symbolRenderingMode(.hierarchical)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(Color.omniTextSecondary)
-                            .padding(6)
+                            .frame(width: 28, height: 28)
                             .background(Color.omniPillBackground)
                             .clipShape(Circle())
                             .overlay(
                                 Circle()
-                                    .stroke(Color.omniBorder, lineWidth: 1)
+                                    .stroke(strokeColor, lineWidth: strokeWidth)
                             )
                             .contentShape(Circle())
                     }
-                    .buttonStyle(PlainButtonStyle())
-                    .focusable(false)
-                    .popover(isPresented: $showSettingsSheet, arrowEdge: .bottom) {
-                        SettingsView()
-                            .preferredColorScheme(themeManager.currentTheme.colorScheme)
-                    }
+                    .buttonStyle(OmniTactileButtonStyle())
+                    .help("Settings & Customization (⌘,)")
+                    .accessibilityLabel("Open Settings")
+                    .accessibilityHint("Opens the OmniDesk Settings and Customization window")
                 }
             }
             .padding(.horizontal, 24)
@@ -105,27 +123,41 @@ struct DashboardView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Color.omniBorder, lineWidth: 1)
+                                .stroke(strokeColor, lineWidth: strokeWidth)
                         )
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Status: \(statusMessage)")
+                    }
+                    
+                    // Active Live Activity Status Banner (Timer & Media)
+                    if hasActiveLiveActivity {
+                        liveActivityBanner
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                     }
                     
                     // Voice Capture Section
-                    VoiceView(voiceService: voiceService) { transcript in
+                    VoiceView(
+                        voiceService: voiceService,
+                        isShortcutsDisabled: isTaskInputFocused || policyGate.activeRequest != nil
+                    ) { transcript in
                         viewModel.processVoiceInput(transcript)
                     }
                     
                     // Assistant Response & Tool Trace Card
                     if !viewModel.latestAssistantReply.isEmpty || !viewModel.latestToolTrace.isEmpty {
                         assistantResponseCard
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                     }
                     
                     // Task Management Section
-                    TaskListView(viewModel: viewModel)
+                    TaskListView(viewModel: viewModel) { focused in
+                        isTaskInputFocused = focused
+                    }
                 }
                 .padding(22)
             }
+            .animation(reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.84), value: hasActiveLiveActivity)
             
             Divider()
                 .background(Color.omniBorder)
@@ -163,14 +195,261 @@ struct DashboardView: View {
             if policyGate.activeRequest != nil {
                 ActionConfirmationModalView(policyGate: policyGate)
                     .transition(
-                        .asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.96)),
-                            removal: .opacity.combined(with: .scale(scale: 0.98))
-                        )
+                        reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.96)),
+                                removal: .opacity.combined(with: .scale(scale: 0.98))
+                            )
                     )
             }
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: policyGate.activeRequest != nil)
+        .animation(
+            reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.82),
+            value: policyGate.activeRequest != nil
+        )
+    }
+    
+    @ViewBuilder
+    private var liveActivityBanner: some View {
+        let timer = timerManager.activeTimer
+        let media = (mediaMonitor.nowPlaying?.isActive == true) ? mediaMonitor.nowPlaying : nil
+        
+        VStack(alignment: .leading, spacing: 10) {
+            if let timer {
+                dashboardTimerRow(timer)
+            }
+            
+            if timer != nil && media != nil {
+                Divider()
+                    .background(Color.omniBorder)
+            }
+            
+            if let media {
+                dashboardMediaRow(media)
+            }
+        }
+        .minimalCard(padding: 12, cornerRadius: 12)
+    }
+    
+    private func dashboardTimerRow(_ timer: FocusTimerSnapshot) -> some View {
+        let accent: Color = {
+            switch timer.state {
+            case .running: return Color.omniAccent
+            case .paused: return Color.omniAmber
+            case .completed: return Color.omniEmerald
+            }
+        }()
+        let iconName: String = {
+            switch timer.state {
+            case .running: return "timer"
+            case .paused: return "pause.circle.fill"
+            case .completed: return "checkmark.circle.fill"
+            }
+        }()
+        let subtitle: String = {
+            switch timer.state {
+            case .running: return "Focus timer running"
+            case .paused: return "Timer paused"
+            case .completed: return "Session complete"
+            }
+        }()
+        let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(accent)
+                .frame(width: 28, height: 28)
+                .background(accent.opacity(0.14))
+                .clipShape(Circle())
+                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && timer.state == .running)
+                .accessibilityHidden(true)
+            
+            VStack(alignment: .leading, spacing: 2) {
+                Text(timer.label)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(Color.omniTextPrimary)
+                    .lineLimit(1)
+                
+                Text(subtitle)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .lineLimit(1)
+            }
+            
+            Spacer(minLength: 6)
+            
+            Text(timer.state == .completed ? "Done" : timer.formattedRemaining)
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: timer.remainingSeconds)
+                .foregroundColor(timer.state == .completed ? Color.omniEmerald : Color.omniTextPrimary)
+                .accessibilityLabel(timer.state == .completed ? "\(timer.label) completed" : "\(timer.label) remaining time \(timer.formattedRemaining)")
+            
+            HStack(spacing: 6) {
+                if timer.state != .completed {
+                    Button(action: {
+                        if timer.state == .running {
+                            timerManager.pauseTimer()
+                        } else {
+                            timerManager.resumeTimer()
+                        }
+                    }) {
+                        Image(systemName: timer.state == .running ? "pause.fill" : "play.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(Color.omniTextPrimary)
+                            .frame(width: 28, height: 28)
+                            .background(Color.omniPillBackground)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(strokeColor, lineWidth: strokeWidth))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(OmniTactileButtonStyle())
+                    .help(timer.state == .running ? "Pause focus timer" : "Resume focus timer")
+                    .accessibilityLabel(timer.state == .running ? "Pause focus timer" : "Resume focus timer")
+                    .accessibilityValue(timer.state == .running ? "Running" : "Paused")
+                    .accessibilityHint(timer.state == .running ? "Pauses the active focus timer" : "Resumes the paused focus timer")
+                }
+                
+                Button(action: {
+                    timerManager.addTime(seconds: 300)
+                }) {
+                    Text("+5m")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(Color.omniTextPrimary)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: 32, minHeight: 28)
+                        .background(Color.omniPillBackground)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(strokeColor, lineWidth: strokeWidth))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help("Add 5 minutes to timer")
+                .accessibilityLabel("Add 5 minutes")
+                .accessibilityHint("Extends the active focus timer by five minutes")
+                
+                Button(action: {
+                    if timer.state == .completed {
+                        timerManager.dismissCompletedBanner()
+                    } else {
+                        timerManager.stopTimer()
+                    }
+                }) {
+                    Image(systemName: timer.state == .completed ? "xmark" : "stop.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(Color.omniRed)
+                        .frame(width: 28, height: 28)
+                        .background(Color.omniRed.opacity(0.14))
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Color.omniRed.opacity(increaseContrast ? 0.75 : 0.35), lineWidth: strokeWidth))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help(timer.state == .completed ? "Dismiss completed timer" : "Stop focus timer")
+                .accessibilityLabel(timer.state == .completed ? "Dismiss completed timer" : "Stop focus timer")
+                .accessibilityHint(timer.state == .completed ? "Clears the completed timer notification" : "Stops and clears the active focus timer")
+            }
+        }
+    }
+    
+    private func dashboardMediaRow(_ media: NowPlayingSnapshot) -> some View {
+        let isPlaying = (media.playbackState == .playing)
+        let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        let subtitle: String = {
+            if let artist = media.artist, !artist.isEmpty {
+                return "\(artist) • \(media.playerName)"
+            }
+            return media.playerName
+        }()
+        
+        return HStack(spacing: 10) {
+            Image(systemName: media.isGenericSystemAudio ? "waveform" : "music.note")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(isPlaying ? Color.omniEmerald : Color.omniTextSecondary)
+                .frame(width: 28, height: 28)
+                .background((isPlaying ? Color.omniEmerald : Color.omniTextMuted).opacity(0.14))
+                .clipShape(Circle())
+                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && isPlaying)
+                .accessibilityHidden(true)
+            
+            VStack(alignment: .leading, spacing: 2) {
+                Text(media.title)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(Color.omniTextPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                
+                Text("\(subtitle) • \(isPlaying ? "Playing" : "Paused")")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            
+            Spacer(minLength: 6)
+            
+            HStack(spacing: 6) {
+                Button(action: {
+                    Task { await mediaMonitor.sendCommand(.previousTrack) }
+                }) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(Color.omniTextPrimary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.omniPillBackground)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(strokeColor, lineWidth: strokeWidth))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help("Previous track")
+                .accessibilityLabel("Previous track")
+                .accessibilityHint("Skips to the previous media track")
+                
+                Button(action: {
+                    Task { await mediaMonitor.sendCommand(.playPause) }
+                }) {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(Color.omniTextPrimary)
+                        .frame(width: 28, height: 28)
+                        .background(isPlaying ? Color.omniEmerald.opacity(0.20) : Color.omniPillBackground)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(isPlaying ? Color.omniEmerald.opacity(increaseContrast ? 0.85 : 0.45) : strokeColor, lineWidth: strokeWidth)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help(isPlaying ? "Pause media" : "Play media")
+                .accessibilityLabel(isPlaying ? "Pause media" : "Play media")
+                .accessibilityValue(isPlaying ? "Playing \(media.title)" : "Paused \(media.title)")
+                .accessibilityHint("Toggles active media playback")
+                
+                Button(action: {
+                    Task { await mediaMonitor.sendCommand(.nextTrack) }
+                }) {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(Color.omniTextPrimary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.omniPillBackground)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(strokeColor, lineWidth: strokeWidth))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help("Next track")
+                .accessibilityLabel("Next track")
+                .accessibilityHint("Skips to the next media track")
+            }
+        }
     }
     
     @ViewBuilder
@@ -183,6 +462,8 @@ struct DashboardView: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundColor(Color.omniRed)
                 .font(.system(size: 12))
+                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
+                .accessibilityHidden(true)
         case .processing:
             ProgressView()
                 .scaleEffect(0.6)
@@ -192,11 +473,13 @@ struct DashboardView: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundColor(Color.omniEmerald)
                 .font(.system(size: 11, weight: .bold))
+                .accessibilityHidden(true)
         case .error:
             Image(systemName: "exclamationmark.triangle")
                 .symbolRenderingMode(.hierarchical)
                 .foregroundColor(Color.omniAmber)
                 .font(.system(size: 12))
+                .accessibilityHidden(true)
         }
     }
     
@@ -232,6 +515,9 @@ struct DashboardView: View {
     
     private var assistantResponseCard: some View {
         let trimmedReply = viewModel.latestAssistantReply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         return VStack(alignment: .leading, spacing: 12) {
             // Card Header
             HStack(alignment: .center, spacing: 8) {
@@ -240,6 +526,7 @@ struct DashboardView: View {
                         .symbolRenderingMode(.hierarchical)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(Color.omniAccent)
+                        .accessibilityHidden(true)
                     
                     Text("Assistant Response")
                         .font(.system(size: 12, weight: .bold, design: .rounded))
@@ -260,7 +547,7 @@ struct DashboardView: View {
                         .clipShape(Capsule())
                         .overlay(
                             Capsule()
-                                .stroke(Color.omniBorder, lineWidth: 1)
+                                .stroke(strokeColor, lineWidth: strokeWidth)
                         )
                     }
                 }
@@ -268,7 +555,7 @@ struct DashboardView: View {
                 Spacer()
                 
                 Button(action: {
-                    withAnimation(.easeInOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                         viewModel.resetConversation()
                     }
                 }) {
@@ -279,18 +566,17 @@ struct DashboardView: View {
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundColor(Color.omniTextSecondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 26)
                     .background(Color.omniPillBackground)
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(Color.omniBorder, lineWidth: 1)
+                            .stroke(strokeColor, lineWidth: strokeWidth)
                     )
                     .contentShape(Capsule())
                 }
-                .buttonStyle(PlainButtonStyle())
-                .focusable(false)
+                .buttonStyle(OmniTactileButtonStyle())
                 .keyboardShortcut("k", modifiers: .command)
                 .help("Clear conversation history (⌘K)")
                 .accessibilityLabel("New Chat")
@@ -317,14 +603,14 @@ struct DashboardView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(Color.omniBorder, lineWidth: 1)
+                            .stroke(strokeColor, lineWidth: strokeWidth)
                     )
                     .accessibilityLabel("Assistant reply")
             }
         }
         .minimalCard(padding: 18, cornerRadius: 14)
-        .animation(.easeInOut(duration: 0.18), value: viewModel.latestAssistantReply)
-        .animation(.easeInOut(duration: 0.18), value: viewModel.latestToolTrace.count)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: viewModel.latestAssistantReply)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: viewModel.latestToolTrace.count)
     }
 }
 
@@ -339,9 +625,16 @@ struct SettingsView: View {
     @ObservedObject private var mediaMonitor = MediaPlaybackMonitor.shared
     @State private var whisperConfig = WhisperKitEngine.shared.currentConfig()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @State private var isTaskInputFocused: Bool = false
+    
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+    }
     
     var body: some View {
-        ScrollView(showsIndicators: false) {
+        ScrollView(showsIndicators: true) {
             VStack(alignment: .leading, spacing: 16) {
                 // Header
                 HStack {
@@ -349,6 +642,7 @@ struct SettingsView: View {
                         Image(systemName: "gearshape.fill")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(Color.omniAccent)
+                            .accessibilityHidden(true)
                         
                         Text("Settings & Customization")
                             .font(.system(size: 13, weight: .bold, design: .rounded))
@@ -361,11 +655,13 @@ struct SettingsView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 16))
                             .foregroundColor(Color.omniTextMuted)
-                            .padding(4)
+                            .frame(width: 28, height: 28)
                             .contentShape(Circle())
                     }
-                    .buttonStyle(PlainButtonStyle())
-                    .focusable(false)
+                    .buttonStyle(OmniTactileButtonStyle())
+                    .help("Close Settings")
+                    .accessibilityLabel("Close Settings")
+                    .accessibilityHint("Closes the Settings and Customization window")
                 }
                 
                 Divider()
@@ -715,16 +1011,16 @@ struct SettingsView: View {
                                         }
                                         .foregroundColor(Color.omniTextPrimary)
                                         .padding(.horizontal, 9)
-                                        .padding(.vertical, 4.5)
+                                        .frame(minHeight: 26)
                                         .background(Color.omniAmber.opacity(0.22))
                                         .clipShape(Capsule())
                                         .overlay(
                                             Capsule()
-                                                .stroke(Color.omniAmber.opacity(0.55), lineWidth: 1)
+                                                .stroke(Color.omniAmber.opacity(increaseContrast ? 0.85 : 0.55), lineWidth: increaseContrast ? 1.5 : 1)
                                         )
                                         .contentShape(Capsule())
                                     }
-                                    .buttonStyle(PlainButtonStyle())
+                                    .buttonStyle(OmniTactileButtonStyle())
                                     .help("Open Groq Console to accept Orpheus model terms")
                                     .accessibilityLabel("Accept Terms")
                                     .accessibilityHint("Opens Groq Console in your browser to accept Orpheus model terms")
@@ -875,24 +1171,25 @@ struct SettingsView: View {
                 // Theme Selector Cards (System / Dark / Light)
                 HStack(spacing: 8) {
                     ForEach(AppTheme.allCases) { theme in
+                        let isSelected = (themeManager.currentTheme == theme)
                         Button(action: {
-                            withAnimation(.easeInOut(duration: 0.15)) {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
                                 themeManager.setTheme(theme)
                             }
                         }) {
                             VStack(spacing: 7) {
                                 Image(systemName: theme.iconName)
                                     .font(.system(size: 16, weight: .medium))
-                                    .foregroundColor(themeManager.currentTheme == theme ? Color.omniAccent : Color.omniTextSecondary)
+                                    .foregroundColor(isSelected ? Color.omniAccent : Color.omniTextSecondary)
                                 
                                 Text(theme.displayName)
-                                    .font(.system(size: 11, weight: themeManager.currentTheme == theme ? .semibold : .medium))
-                                    .foregroundColor(themeManager.currentTheme == theme ? Color.omniTextPrimary : Color.omniTextSecondary)
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                    .foregroundColor(isSelected ? Color.omniTextPrimary : Color.omniTextSecondary)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
                             .background(
-                                themeManager.currentTheme == theme
+                                isSelected
                                     ? Color.omniAccent.opacity(0.12)
                                     : Color.omniInputSurface
                             )
@@ -900,16 +1197,19 @@ struct SettingsView: View {
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .stroke(
-                                        themeManager.currentTheme == theme
-                                            ? Color.omniAccent.opacity(0.6)
-                                            : Color.omniBorder,
-                                        lineWidth: themeManager.currentTheme == theme ? 1.5 : 1
+                                        isSelected
+                                            ? Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.60)
+                                            : (increaseContrast ? Color.omniBorderHover : Color.omniBorder),
+                                        lineWidth: (isSelected || increaseContrast) ? 1.5 : 1.0
                                     )
                             )
                             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
-                        .buttonStyle(PlainButtonStyle())
-                        .focusable(false)
+                        .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 8))
+                        .accessibilityLabel("\(theme.displayName) appearance")
+                        .accessibilityValue(isSelected ? "Selected" : "Available")
+                        .accessibilityHint(theme.description)
+                        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                     }
                 }
                 
@@ -926,6 +1226,7 @@ struct SettingsView: View {
                     Image(systemName: "cpu")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(Color.omniAccent)
+                        .accessibilityHidden(true)
                     
                     Text("INTELLIGENCE ENGINE")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -945,13 +1246,18 @@ struct SettingsView: View {
                     
                     Spacer()
                     
-                    Text("qwen-3.8-27b")
+                    Text(GroqToolTransport.defaultPrimaryModel)
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundColor(Color.omniEmerald)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
                         .background(Color.omniEmerald.opacity(0.12))
                         .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.omniEmerald.opacity(increaseContrast ? 0.70 : 0.30), lineWidth: increaseContrast ? 1.5 : 1.0)
+                        )
+                        .accessibilityLabel("Active LLM model: \(GroqToolTransport.defaultPrimaryModel)")
                 }
             }
             .minimalCard(padding: 14, cornerRadius: 10)
@@ -962,6 +1268,7 @@ struct SettingsView: View {
                     Image(systemName: "shield.checkered")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(Color.omniAmber)
+                        .accessibilityHidden(true)
                     
                     Text("SAFETY & ACTION GATEWAY")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -1004,11 +1311,13 @@ struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(Color.omniBorder, lineWidth: 1)
+                            .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: increaseContrast ? 1.5 : 1.0)
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 8))
+                .accessibilityLabel("Trigger Test Confirmation Modal")
+                .accessibilityHint("Simulates a high-risk mail send action to preview the authorization modal")
             }
             .minimalCard(padding: 14, cornerRadius: 10)
         }
@@ -1017,6 +1326,7 @@ struct SettingsView: View {
         }
         .frame(minWidth: 440, idealWidth: 456, maxWidth: 520, minHeight: 480, idealHeight: 540, maxHeight: 640)
         .background(Color.omniBackground.ignoresSafeArea())
+        .preferredColorScheme(themeManager.currentTheme.colorScheme)
         .onAppear {
             viewModel.refreshContextPermissions()
         }
@@ -1038,16 +1348,16 @@ struct SettingsView: View {
             }
             .foregroundColor(Color.omniAccent)
             .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
-            .background(Color.omniAccent.opacity(0.14))
+            .frame(minHeight: 26)
+            .background(Color.omniAccent.opacity(0.10))
             .clipShape(Capsule())
             .overlay(
                 Capsule()
-                    .stroke(Color.omniAccent.opacity(0.45), lineWidth: 1)
+                    .stroke(Color.omniAccent.opacity(increaseContrast ? 0.85 : 0.45), lineWidth: increaseContrast ? 1.5 : 1)
             )
             .contentShape(Capsule())
         }
-        .buttonStyle(PlainButtonStyle())
+        .buttonStyle(OmniTactileButtonStyle())
         .help("Preview the active voice engine and persona")
         .accessibilityLabel("Test Voice")
         .accessibilityHint("Plays a short spoken preview using your current voice settings")
@@ -1064,16 +1374,16 @@ struct SettingsView: View {
             }
             .foregroundColor(Color.omniTextSecondary)
             .padding(.horizontal, 8)
-            .padding(.vertical, 4.5)
+            .frame(minHeight: 26)
             .background(Color.omniPillBackground)
             .clipShape(Capsule())
             .overlay(
                 Capsule()
-                    .stroke(Color.omniBorder, lineWidth: 1)
+                    .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: increaseContrast ? 1.5 : 1)
             )
             .contentShape(Capsule())
         }
-        .buttonStyle(PlainButtonStyle())
+        .buttonStyle(OmniTactileButtonStyle())
         .help("Open macOS Accessibility Spoken Content settings to download Premium offline voices")
         .accessibilityLabel("Download Apple Premium Voices")
         .accessibilityHint("Opens macOS System Settings Spoken Content to download high-quality offline voices")
@@ -1439,16 +1749,16 @@ struct SettingsView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .frame(minHeight: 26)
             .background(accentColor.opacity(0.14))
             .clipShape(Capsule())
             .overlay(
                 Capsule()
-                    .stroke(accentColor.opacity(0.45), lineWidth: 1)
+                    .stroke(accentColor.opacity(increaseContrast ? 0.85 : 0.45), lineWidth: increaseContrast ? 1.5 : 1)
             )
             .contentShape(Capsule())
         }
-        .buttonStyle(PlainButtonStyle())
+        .buttonStyle(OmniTactileButtonStyle())
         .help(hasActiveTimer ? "Stop and clear the active focus timer" : "Start a 25-minute Focus timer in the Dynamic Island")
         .accessibilityLabel(hasActiveTimer ? "Stop Focus Timer" : "Start 25m Focus")
         .accessibilityHint(hasActiveTimer ? "Stops and dismisses the current focus countdown timer" : "Starts a 25-minute focus timer in the notch Dynamic Island")
@@ -1468,16 +1778,16 @@ struct SettingsView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .frame(minHeight: 26)
             .background(Color.omniPillBackground)
             .clipShape(Capsule())
             .overlay(
                 Capsule()
-                    .stroke(Color.omniBorder, lineWidth: 1)
+                    .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: increaseContrast ? 1.5 : 1)
             )
             .contentShape(Capsule())
         }
-        .buttonStyle(PlainButtonStyle())
+        .buttonStyle(OmniTactileButtonStyle())
         .help("Fetch current track metadata from already-running Music or Spotify apps")
         .accessibilityLabel("Sync Music or Spotify")
         .accessibilityHint("Refreshes Now Playing track info from running Music or Spotify apps without launching closed apps")
@@ -1532,7 +1842,12 @@ private struct ContextPermissionRow: View {
     let onRequestPermission: () -> Void
     let onOpenSettings: () -> Void
     
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    
     var body: some View {
+        let increaseContrast = (colorSchemeContrast == .increased)
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
                 Text(title)
@@ -1555,7 +1870,7 @@ private struct ContextPermissionRow: View {
                 .clipShape(Capsule())
                 .overlay(
                     Capsule()
-                        .stroke((isAuthorized ? Color.omniEmerald : Color.omniAmber).opacity(0.35), lineWidth: 1)
+                        .stroke((isAuthorized ? Color.omniEmerald : Color.omniAmber).opacity(increaseContrast ? 0.75 : 0.35), lineWidth: strokeWidth)
                 )
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(title) status: \(isAuthorized ? "Authorized" : "Not Granted")")
@@ -1577,16 +1892,16 @@ private struct ContextPermissionRow: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(Color.omniAccent)
                                 .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(Color.omniAccent.opacity(0.14))
+                                .frame(minHeight: 26)
+                                .background(Color.omniAccent.opacity(0.10))
                                 .clipShape(Capsule())
                                 .overlay(
                                     Capsule()
-                                        .stroke(Color.omniAccent.opacity(0.45), lineWidth: 1)
+                                        .stroke(Color.omniAccent.opacity(increaseContrast ? 0.85 : 0.45), lineWidth: strokeWidth)
                                 )
                                 .contentShape(Capsule())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(OmniTactileButtonStyle())
                         .help("Prompt macOS for \(title) permission")
                         .accessibilityLabel("Grant \(title) permission")
                         .accessibilityHint("Triggers the macOS permission prompt")
@@ -1601,16 +1916,16 @@ private struct ContextPermissionRow: View {
                         }
                         .foregroundColor(Color.omniTextSecondary)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                        .frame(minHeight: 26)
                         .background(Color.omniPillBackground)
                         .clipShape(Capsule())
                         .overlay(
                             Capsule()
-                                .stroke(Color.omniBorder, lineWidth: 1)
+                                .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
                         )
                         .contentShape(Capsule())
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .buttonStyle(OmniTactileButtonStyle())
                     .help("Open System Settings for \(title)")
                     .accessibilityLabel("Open \(title) in System Settings")
                     .accessibilityHint("Opens macOS Privacy & Security settings")
