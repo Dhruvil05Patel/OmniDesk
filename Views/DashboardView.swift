@@ -1153,6 +1153,9 @@ struct SettingsView: View {
                 // Notch Live Activities & Fullscreen Section
                 liveActivitiesSection
                 
+                // System Controls & Window Tiling Section
+                systemAndWindowControlsSection
+                
                 // Appearance Section
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
@@ -1791,6 +1794,218 @@ struct SettingsView: View {
         .accessibilityHint("Refreshes Now Playing track info from running Music or Spotify apps without launching closed apps")
     }
     
+    private var systemAndWindowControlsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "macwindow.on.rectangle")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                    .accessibilityHidden(true)
+                
+                Text("SYSTEM CONTROLS & WINDOW TILING")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            systemAccessibilityStatusRow
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            Toggle(isOn: $viewModel.autoApproveSystemAndWindowControls) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Instant Safe Controls & Tiling")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Runs window snapping, Dark Mode, volume, and brightness immediately; Lock Screen, Sleep, and Wi-Fi power actions still require explicit confirmation")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Instant Safe Controls and Tiling")
+            .accessibilityValue(viewModel.autoApproveSystemAndWindowControls ? "Enabled" : "Disabled")
+            .accessibilityHint("Automatically runs reversible window tiling, appearance, volume, and brightness controls while keeping Lock Screen, Sleep, and Wi-Fi power confirmation prompts enabled")
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            windowSnapGapSelector
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+    
+    private var systemAccessibilityStatusRow: some View {
+        let isTrusted = viewModel.isAccessibilityTrusted
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        let statusTint = isTrusted ? Color.omniEmerald : Color.omniAmber
+        
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("Accessibility (AXUIElement)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(Color.omniTextPrimary)
+                    .lineLimit(1)
+                
+                Spacer(minLength: 6)
+                
+                HStack(spacing: 4) {
+                    Image(systemName: isTrusted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .accessibilityHidden(true)
+                    Text(isTrusted ? "Granted" : "Required")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                }
+                .foregroundColor(statusTint)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(statusTint.opacity(0.12))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(statusTint.opacity(increaseContrast ? 0.80 : 0.35), lineWidth: strokeWidth)
+                )
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Accessibility permission")
+                .accessibilityValue(isTrusted ? "Granted" : "Required")
+            }
+            
+            HStack(alignment: .center, spacing: 8) {
+                Text("Required for window tiling, multi-display moves, and Lock Screen hotkey")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniTextMuted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                
+                Spacer(minLength: 8)
+                
+                HStack(spacing: 6) {
+                    if !isTrusted {
+                        Button(action: {
+                            _ = viewModel.requestAccessibilityPermission()
+                        }) {
+                            Text("Grant")
+                                .font(.system(size: 10, weight: .semibold))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundColor(Color.omniAccent)
+                                .padding(.horizontal, 9)
+                                .frame(minHeight: 26)
+                                .background(Color.omniAccent.opacity(0.12))
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.45), lineWidth: strokeWidth)
+                                )
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(OmniTactileButtonStyle())
+                        .help("Prompt macOS for Accessibility permission")
+                        .accessibilityLabel("Grant Accessibility permission")
+                        .accessibilityValue("Required")
+                        .accessibilityHint("Prompts macOS to grant Accessibility access for window tiling and system controls")
+                    }
+                    
+                    Button(action: {
+                        viewModel.refreshContextPermissions()
+                        openSystemPrivacySettings(anchor: "Privacy_Accessibility")
+                    }) {
+                        HStack(spacing: 3) {
+                            Text("Settings")
+                                .font(.system(size: 10, weight: .medium))
+                                .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: "arrow.up.forward.square")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundColor(Color.omniTextSecondary)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 26)
+                        .background(Color.omniPillBackground)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(OmniTactileButtonStyle())
+                    .help("Open macOS Privacy & Security Accessibility settings")
+                    .accessibilityLabel("Open Accessibility in System Settings")
+                    .accessibilityValue(isTrusted ? "Granted" : "Required")
+                    .accessibilityHint("Opens macOS Privacy and Security Accessibility settings")
+                }
+            }
+        }
+    }
+    
+    private var windowSnapGapSelector: some View {
+        let gapOptions: [Double] = [0, 4, 8, 12, 16]
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Window Snap Gap")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Spacer(minLength: 8)
+                    Text("\(Int(viewModel.windowTilingGap.rounded())) pt")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(Color.omniAccent)
+                        .accessibilityHidden(true)
+                }
+                Text("Outer screen margin and split gap between tiled windows")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniTextMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            
+            HStack(spacing: 6) {
+                ForEach(gapOptions, id: \.self) { gap in
+                    let isSelected = abs(viewModel.windowTilingGap - gap) < 0.25
+                    let gapLabel = "\(Int(gap)) pt"
+                    
+                    Button(action: {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+                            viewModel.windowTilingGap = gap
+                        }
+                    }) {
+                        Text(gapLabel)
+                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium, design: .monospaced))
+                            .foregroundColor(isSelected ? Color.omniTextPrimary : Color.omniTextSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .background(
+                                isSelected
+                                    ? Color.omniAccent.opacity(increaseContrast ? 0.20 : 0.14)
+                                    : Color.omniInputSurface
+                            )
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(
+                                        isSelected
+                                            ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.65)
+                                            : (increaseContrast ? Color.omniBorderHover : Color.omniBorder),
+                                        lineWidth: isSelected ? 1.5 : strokeWidth
+                                    )
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(OmniTactileButtonStyle())
+                    .help("Set window tiling snap gap to \(Int(gap)) points")
+                    .accessibilityLabel("Window snap gap \(Int(gap)) points")
+                    .accessibilityValue(isSelected ? "Selected" : "Available")
+                    .accessibilityHint("Sets outer screen margin and split spacing between tiled windows to \(Int(gap)) points")
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+        }
+    }
+    
     private func fullscreenBehaviorLabel(_ mode: FullscreenBehaviorMode) -> String {
         switch mode {
         case .autoHide:
@@ -1888,6 +2103,7 @@ private struct ContextPermissionRow: View {
                         Button(action: onRequestPermission) {
                             Text("Grant")
                                 .font(.system(size: 10, weight: .semibold))
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundColor(Color.omniAccent)
                                 .padding(.horizontal, 9)
                                 .frame(minHeight: 26)
@@ -1909,6 +2125,7 @@ private struct ContextPermissionRow: View {
                         HStack(spacing: 3) {
                             Text("Settings")
                                 .font(.system(size: 10, weight: .medium))
+                                .fixedSize(horizontal: true, vertical: false)
                             Image(systemName: "arrow.up.forward.square")
                                 .font(.system(size: 9.5, weight: .medium))
                         }

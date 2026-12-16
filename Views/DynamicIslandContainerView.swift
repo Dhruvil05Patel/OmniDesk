@@ -2404,6 +2404,10 @@ extension AgentToolTraceStep {
             return "Timer"
         } else if toolName.hasPrefix("live_activity_") {
             return "Activity"
+        } else if toolName.hasPrefix("system_") {
+            return "System"
+        } else if toolName.hasPrefix("window_") {
+            return "Window"
         }
         let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
         return prefix.isEmpty ? "Tool" : prefix.capitalized

@@ -36,6 +36,7 @@ public final class MainViewModel: ObservableObject {
     private static let enableLiveActivitiesDefaultsKey = "omni_enable_live_activities"
     private static let showCollapsedNotchWingsDefaultsKey = "omni_show_notch_wings"
     private static let calendarLeadMinutesDefaultsKey = "omni_calendar_lead_minutes"
+    public nonisolated static let windowTilingGapDefaultsKey = "omni_window_tiling_gap"
     private let isSharedInstance: Bool
     
     @Published var tasks: [TodoTask] = [] {
@@ -101,6 +102,25 @@ public final class MainViewModel: ObservableObject {
         didSet {
             if activePolicyGate.autoApproveLiveActivityTools != autoApproveLiveActivityTools {
                 activePolicyGate.autoApproveLiveActivityTools = autoApproveLiveActivityTools
+            }
+        }
+    }
+    @Published public var autoApproveSystemAndWindowControls: Bool {
+        didSet {
+            if activePolicyGate.autoApproveSystemAndWindowControls != autoApproveSystemAndWindowControls {
+                activePolicyGate.autoApproveSystemAndWindowControls = autoApproveSystemAndWindowControls
+            }
+        }
+    }
+    @Published public var windowTilingGap: Double {
+        didSet {
+            let clamped = min(max(windowTilingGap, 0), 24)
+            if windowTilingGap != clamped {
+                windowTilingGap = clamped
+                return
+            }
+            if isSharedInstance {
+                UserDefaults.standard.set(windowTilingGap, forKey: Self.windowTilingGapDefaultsKey)
             }
         }
     }
@@ -272,6 +292,15 @@ public final class MainViewModel: ObservableObject {
         self.activePolicyGate = resolvedGate
         self.autoApproveCursorDictation = resolvedGate.autoApproveCursorDictation
         self.autoApproveLiveActivityTools = resolvedGate.autoApproveLiveActivityTools
+        self.autoApproveSystemAndWindowControls = resolvedGate.autoApproveSystemAndWindowControls
+        
+        if let storedGap = UserDefaults.standard.object(forKey: Self.windowTilingGapDefaultsKey) as? Double {
+            self.windowTilingGap = min(max(storedGap, 0), 24)
+        } else if let storedGapInt = UserDefaults.standard.object(forKey: Self.windowTilingGapDefaultsKey) as? Int {
+            self.windowTilingGap = min(max(Double(storedGapInt), 0), 24)
+        } else {
+            self.windowTilingGap = 8
+        }
         
         if UserDefaults.standard.object(forKey: Self.enableLiveActivitiesDefaultsKey) == nil {
             self.enableNotchLiveActivities = true
@@ -311,6 +340,14 @@ public final class MainViewModel: ObservableObject {
             .sink { [weak self] newValue in
                 guard let self, self.autoApproveLiveActivityTools != newValue else { return }
                 self.autoApproveLiveActivityTools = newValue
+            }
+            .store(in: &cancellables)
+        
+        resolvedGate.$autoApproveSystemAndWindowControls
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newValue in
+                guard let self, self.autoApproveSystemAndWindowControls != newValue else { return }
+                self.autoApproveSystemAndWindowControls = newValue
             }
             .store(in: &cancellables)
         

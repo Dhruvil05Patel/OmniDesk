@@ -64,6 +64,22 @@ public final class ActionHandler: @unchecked Sendable {
         
         let liveActivities = LiveActivitiesConnector()
         register(connector: liveActivities)
+        
+        let systemControls = SystemControlConnector()
+        register(connector: systemControls)
+        
+        let windowManagement = WindowManagementConnector(
+            gapProvider: {
+                if let stored = UserDefaults.standard.object(forKey: MainViewModel.windowTilingGapDefaultsKey) as? Double {
+                    return CGFloat(min(max(stored, 0), 24))
+                }
+                if let storedInt = UserDefaults.standard.object(forKey: MainViewModel.windowTilingGapDefaultsKey) as? Int {
+                    return CGFloat(min(max(Double(storedInt), 0), 24))
+                }
+                return 8
+            }
+        )
+        register(connector: windowManagement)
     }
     
     public func register(connector: any Connector) {
@@ -150,6 +166,24 @@ public final class ActionHandler: @unchecked Sendable {
             "start a focus", "focus for ", "music", "song", "track", "now playing", "playing",
             "spotify", "apple music", "pause ", "resume ", "skip ", "next track", "previous track",
             "mute", "unmute", "live activity", "notch"
+        ]),
+        ("com.omnidesk.system", [
+            "dark mode", "light mode", "appearance", "theme", "volume", "mute", "unmute",
+            "loud", "quieter", "speaker", "speakers", "airpods", "headphone", "audio output",
+            "sound output", "brightness", "brighten", "increase brightness", "decrease brightness",
+            "dim screen", "dim the screen", "dim display", "brighter", "wi-fi", "wifi", "bluetooth",
+            "do not disturb", "dnd", "focus mode", "toggle focus", "turn on focus", "turn off focus",
+            "lock screen", "lock the screen", "lock my screen", "lock my mac",
+            "sleep display", "sleep the display", "display to sleep", "sleep the screen",
+            "sleep mac", "sleep my mac", "mac to sleep", "system status"
+        ]),
+        ("com.omnidesk.windows", [
+            "tile", "snap", "window", "windows", "left half", "right half", "top half",
+            "bottom half", "top left", "top right", "bottom left", "bottom right", "quarter",
+            "two thirds", "one third", "maximize", "fill screen", "center window",
+            "next display", "previous display", "other display", "other monitor", "second monitor",
+            "second screen", "move window", "resize", "split screen", "restore window",
+            "restore position", "undo window", "undo tile"
         ])
     ]
     
@@ -162,7 +196,9 @@ public final class ActionHandler: @unchecked Sendable {
         ("ax_", "com.omnidesk.apps"),
         ("screen_", "com.omnidesk.screen"),
         ("text_", "com.omnidesk.text"),
-        ("live_activity_", "com.omnidesk.live_activities")
+        ("live_activity_", "com.omnidesk.live_activities"),
+        ("system_", "com.omnidesk.system"),
+        ("window_", "com.omnidesk.windows")
     ]
     
     /// Selects relevant built-in connectors (plus any custom/test connectors) using prompt and recent session signals.
