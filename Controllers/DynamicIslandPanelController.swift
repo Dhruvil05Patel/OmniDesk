@@ -8,6 +8,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import UniformTypeIdentifiers
 
 /// Hardware display helper detecting macOS camera housing ("notch") geometry.
 public extension NSScreen {
@@ -30,15 +31,54 @@ public extension NSScreen {
     }
 }
 
-/// Hosting view that delivers pointer clicks on first mouse and forwards local mouse tracking events.
+private let shelfFilePromiseQueue: OperationQueue = {
+    let queue = OperationQueue()
+    queue.name = "com.omnidesk.notchshelf.filepromises"
+    queue.maxConcurrentOperationCount = 2
+    return queue
+}()
+
+/// Hosting view that delivers pointer clicks on first mouse, forwards local mouse tracking events,
+/// and acts as a non-activating `NSDraggingDestination` for the Notch Drop Shelf.
 final class InteractiveIslandHostingView<Content: View>: NSHostingView<Content> {
     var onHoverStateChanged: ((Bool) -> Void)?
+    var isShelfDropEnabled: (() -> Bool)?
+    var isPanelExpanded: (() -> Bool)?
+    var shouldAcceptCollapsedDrop: (() -> Bool)?
+    var isInternalDragActive: (() -> Bool)?
+    var shouldAllowTabAutoSwitchOnDropHover: (() -> Bool)?
+    var onDragHoverStateChanged: ((Bool) -> Void)?
+    var onShelfDropCompleted: (() -> Void)?
+
     private var trackingArea: NSTrackingArea?
-    
+
+    required init(rootView: Content) {
+        super.init(rootView: rootView)
+        configureDraggedTypes()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureDraggedTypes()
+    }
+
+    private func configureDraggedTypes() {
+        var types: [NSPasteboard.PasteboardType] = [
+            .fileURL,
+            .URL,
+            .png,
+            .tiff,
+            .string,
+            NSPasteboard.PasteboardType(UTType.utf8PlainText.identifier)
+        ]
+        types.append(contentsOf: NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+        registerForDraggedTypes(types)
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         return true
     }
-    
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let existing = trackingArea {
@@ -53,17 +93,217 @@ final class InteractiveIslandHostingView<Content: View>: NSHostingView<Content> 
         addTrackingArea(area)
         trackingArea = area
     }
-    
+
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         onHoverStateChanged?(true)
     }
-    
+
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         onHoverStateChanged?(false)
     }
+
+    // MARK: - NSDraggingDestination
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard canAcceptDrop(from: sender) else {
+            return []
+        }
+        onDragHoverStateChanged?(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard canAcceptDrop(from: sender) else {
+            return []
+        }
+        onDragHoverStateChanged?(true)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDragHoverStateChanged?(false)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        onDragHoverStateChanged?(false)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        canAcceptDrop(from: sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { onDragHoverStateChanged?(false) }
+        guard canAcceptDrop(from: sender) else {
+            return false
+        }
+
+        let pasteboard = sender.draggingPasteboard
+        var handledAny = false
+
+        // 1. Local file URLs (Finder drops)
+        if let fileURLs = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] {
+            let localFiles = fileURLs.filter(\.isFileURL)
+            if !localFiles.isEmpty {
+                let added = NotchShelfManager.shared.addFileURLs(localFiles)
+                if !added.isEmpty {
+                    handledAny = true
+                }
+            }
+        }
+
+        // 2. Promised files (e.g. Safari/Photos/Mail dragged items)
+        if !handledAny,
+           let promiseReceivers = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil) as? [NSFilePromiseReceiver],
+           !promiseReceivers.isEmpty {
+            let destinationDir = NotchShelfManager.shared.temporaryCacheDirectoryURL
+            try? FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+            for receiver in promiseReceivers {
+                receiver.receivePromisedFiles(atDestination: destinationDir, options: [:], operationQueue: shelfFilePromiseQueue) { [weak self] url, error in
+                    guard error == nil else { return }
+                    DispatchQueue.main.async {
+                        _ = NotchShelfManager.shared.addFileURLs([url])
+                        self?.onShelfDropCompleted?()
+                    }
+                }
+            }
+            handledAny = true
+        }
+
+        // 3. Web URLs (Safari / Chrome address bar or links)
+        var capturedWebURL: URL?
+        if !handledAny {
+            if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
+               let firstWeb = urls.first(where: { !$0.isFileURL && $0.scheme != nil }) {
+                capturedWebURL = firstWeb
+            } else if let rawURLStr = pasteboard.string(forType: .URL)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let parsed = URL(string: rawURLStr),
+                      !parsed.isFileURL {
+                capturedWebURL = parsed
+            }
+        }
+
+        // 4. Raw image payloads (PNG / TIFF / NSImage)
+        let pngData = handledAny ? nil : pasteboard.data(forType: .png)
+        let tiffData: Data?
+        if !handledAny && pngData == nil {
+            if let rawTiff = pasteboard.data(forType: .tiff) {
+                tiffData = rawTiff
+            } else if let images = pasteboard.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
+                      let firstImage = images.first {
+                tiffData = firstImage.tiffRepresentation
+            } else {
+                tiffData = nil
+            }
+        } else {
+            tiffData = nil
+        }
+
+        // 5. Raw plain text snippet
+        let plainText: String?
+        if !handledAny && pngData == nil && tiffData == nil {
+            plainText = pasteboard.string(forType: .string)
+                ?? pasteboard.string(forType: NSPasteboard.PasteboardType(UTType.utf8PlainText.identifier))
+        } else {
+            plainText = nil
+        }
+
+        if let capturedWebURL {
+            Task { @MainActor [weak self] in
+                _ = NotchShelfManager.shared.addDroppedURL(capturedWebURL)
+                self?.onShelfDropCompleted?()
+            }
+            return true
+        }
+
+        if let pngData, !pngData.isEmpty {
+            Task { @MainActor [weak self] in
+                _ = NotchShelfManager.shared.addDroppedImageData(pngData, formatExtension: "png")
+                self?.onShelfDropCompleted?()
+            }
+            return true
+        }
+
+        if let tiffData, !tiffData.isEmpty {
+            Task { @MainActor [weak self] in
+                let convertedPNG = await Task.detached(priority: .userInitiated) {
+                    SystemPasteboardObserver.downscaledPNGData(from: tiffData, maxBytes: 8_000_000)
+                }.value
+                if let convertedPNG {
+                    _ = NotchShelfManager.shared.addDroppedImageData(convertedPNG, formatExtension: "png")
+                } else {
+                    _ = NotchShelfManager.shared.addDroppedImageData(tiffData, formatExtension: "tiff")
+                }
+                self?.onShelfDropCompleted?()
+            }
+            return true
+        }
+
+        if let plainText, !plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            Task { @MainActor [weak self] in
+                if trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+                   let url = URL(string: trimmed),
+                   let scheme = url.scheme?.lowercased(),
+                   scheme == "http" || scheme == "https" {
+                    _ = NotchShelfManager.shared.addDroppedURL(url)
+                } else {
+                    _ = NotchShelfManager.shared.addDroppedText(plainText)
+                }
+                self?.onShelfDropCompleted?()
+            }
+            return true
+        }
+
+        if handledAny {
+            onShelfDropCompleted?()
+        }
+        return handledAny
+    }
+
+    private func canAcceptDrop(from sender: NSDraggingInfo) -> Bool {
+        guard isShelfDropEnabled?() ?? true else {
+            return false
+        }
+        if isInternalDragActive?() == true {
+            return false
+        }
+        // Avoid re-accepting an active drag-out originating from our own panel window
+        if let sourceView = sender.draggingSource as? NSView, sourceView.window === self.window {
+            return false
+        }
+        let expanded = isPanelExpanded?() ?? true
+        if !expanded {
+            guard shouldAcceptCollapsedDrop?() ?? true else {
+                return false
+            }
+        } else if !(shouldAllowTabAutoSwitchOnDropHover?() ?? true) {
+            return false
+        }
+        let pb = sender.draggingPasteboard
+        let supportedTypes: Set<NSPasteboard.PasteboardType> = [
+            .fileURL,
+            .URL,
+            .png,
+            .tiff,
+            .string,
+            NSPasteboard.PasteboardType(UTType.utf8PlainText.identifier)
+        ]
+        if let pbTypes = pb.types, !Set(pbTypes).isDisjoint(with: supportedTypes) {
+            return true
+        }
+        return pb.canReadObject(forClasses: [NSURL.self, NSImage.self, NSString.self, NSFilePromiseReceiver.self], options: nil)
+    }
 }
+
+/// Marker protocol adopted by AppKit shelf drag-out views so clicking or dragging items out
+/// keeps the Dynamic Island non-activating and preserves background drop-target focus.
+public protocol ShelfDragInitiatingView: AnyObject {}
 
 /// Describes how the Dynamic Island was expanded so hover-away auto-collapse preserves user-pinned sessions.
 public enum IslandExpansionReason: Equatable, Sendable {
@@ -72,7 +312,7 @@ public enum IslandExpansionReason: Equatable, Sendable {
     case pinned
 }
 
-/// Custom borderless NSPanel living inside the menu-bar/notch layer with dark HUD appearance and click activation.
+/// Custom borderless NSPanel living inside the menu-bar/notch layer with dark HUD appearance and non-activating drag support.
 final class DynamicIslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -96,20 +336,34 @@ final class DynamicIslandPanel: NSPanel {
         self.isMovableByWindowBackground = false
         self.hidesOnDeactivate = false
         self.acceptsMouseMovedEvents = true
-        self.becomesKeyOnlyIfNeeded = false
+        self.becomesKeyOnlyIfNeeded = true
     }
     
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
-            DynamicIslandPanelController.shared.pinExpansion()
-            if !NSApp.isActive {
-                NSApp.activate(ignoringOtherApps: true)
+            let controller = DynamicIslandPanelController.shared
+            controller.pinExpansion()
+            let hitView = contentView?.hitTest(event.locationInWindow)
+            let isDragInitiator = Self.isShelfDragInitiatingHit(hitView)
+            if event.type == .leftMouseDown && isDragInitiator {
+                controller.beginInternalPanelDragInteraction()
             }
-            if !self.isKeyWindow {
+            if !isDragInitiator && !controller.isInternalShelfDragInProgress && !self.isKeyWindow {
                 self.makeKeyAndOrderFront(nil)
             }
         }
         super.sendEvent(event)
+    }
+    
+    private static func isShelfDragInitiatingHit(_ view: NSView?) -> Bool {
+        var current = view
+        while let candidate = current {
+            if candidate is ShelfDragInitiatingView || candidate is NSDraggingSource {
+                return true
+            }
+            current = candidate.superview
+        }
+        return false
     }
 }
 
@@ -119,9 +373,41 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     
     public static let shared = DynamicIslandPanelController(isShared: true)
     public static let fullscreenBehaviorDefaultsKey = "omni_fullscreen_behavior"
+    public static let enableNotchFileShelfDefaultsKey = "omni_enable_notch_file_shelf"
+    public static let enableDragToNotchAutoExpandDefaultsKey = "omni_enable_drag_to_notch_auto_expand"
     
     @Published public private(set) var isExpanded: Bool = false
     @Published public private(set) var expansionReason: IslandExpansionReason = .collapsed
+    @Published public var activeIslandTab: DynamicIslandTab = .assistant
+    @Published public var isFileDragHoveredOverNotch: Bool = false
+    @Published public var isInternalShelfDragInProgress: Bool = false {
+        didSet {
+            lastIdleDragPasteboardChangeCount = NSPasteboard(name: .drag).changeCount
+            if isInternalShelfDragInProgress {
+                isFileDragHoveredOverNotch = false
+            }
+        }
+    }
+    @Published public var enableNotchFileShelf: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(enableNotchFileShelf, forKey: Self.enableNotchFileShelfDefaultsKey)
+            }
+            if !enableNotchFileShelf {
+                isFileDragHoveredOverNotch = false
+                if activeIslandTab == .shelf {
+                    activeIslandTab = .assistant
+                }
+            }
+        }
+    }
+    @Published public var enableDragToNotchAutoExpand: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(enableDragToNotchAutoExpand, forKey: Self.enableDragToNotchAutoExpandDefaultsKey)
+            }
+        }
+    }
     @Published public private(set) var hasNotch: Bool = false
     @Published public private(set) var activeNotchRect: NSRect = .zero
     @Published public private(set) var expandedContentHeight: CGFloat = 176
@@ -143,6 +429,8 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     
     private let isSharedInstance: Bool
     private var allowTemporarilyInFullscreen: Bool = false
+    private var isInternalPanelDragInteraction: Bool = false
+    private var lastIdleDragPasteboardChangeCount: Int = NSPasteboard(name: .drag).changeCount
     private var panel: DynamicIslandPanel?
     private var cancellables = Set<AnyCancellable>()
     private var globalMouseMonitor: Any?
@@ -168,6 +456,16 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             self.fullscreenBehavior = parsedBehavior
         } else {
             self.fullscreenBehavior = .autoHide
+        }
+        if UserDefaults.standard.object(forKey: Self.enableNotchFileShelfDefaultsKey) == nil {
+            self.enableNotchFileShelf = true
+        } else {
+            self.enableNotchFileShelf = UserDefaults.standard.bool(forKey: Self.enableNotchFileShelfDefaultsKey)
+        }
+        if UserDefaults.standard.object(forKey: Self.enableDragToNotchAutoExpandDefaultsKey) == nil {
+            self.enableDragToNotchAutoExpand = true
+        } else {
+            self.enableDragToNotchAutoExpand = UserDefaults.standard.bool(forKey: Self.enableDragToNotchAutoExpandDefaultsKey)
         }
         super.init()
         setupNotifications()
@@ -199,6 +497,34 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         hostingView.autoresizingMask = [.width, .height]
         hostingView.onHoverStateChanged = { [weak self] inside in
             self?.handleTrackingHover(inside: inside)
+        }
+        hostingView.isShelfDropEnabled = { [weak self] in
+            self?.enableNotchFileShelf ?? true
+        }
+        hostingView.isPanelExpanded = { [weak self] in
+            self?.isExpanded ?? false
+        }
+        hostingView.shouldAcceptCollapsedDrop = { [weak self] in
+            self?.shouldAcceptCollapsedNotchDrop ?? false
+        }
+        hostingView.isInternalDragActive = { [weak self] in
+            guard let self else { return false }
+            return self.isInternalShelfDragInProgress || self.isInternalPanelDragInteraction
+        }
+        hostingView.shouldAllowTabAutoSwitchOnDropHover = { [weak self] in
+            guard let self, self.enableNotchFileShelf else { return false }
+            return self.activeIslandTab == .shelf || self.enableDragToNotchAutoExpand
+        }
+        hostingView.onDragHoverStateChanged = { [weak self] hovering in
+            self?.handleDragDropHover(hovering)
+        }
+        hostingView.onShelfDropCompleted = { [weak self] in
+            guard let self else { return }
+            self.lastIdleDragPasteboardChangeCount = NSPasteboard(name: .drag).changeCount
+            self.isFileDragHoveredOverNotch = false
+            if self.activeIslandTab == .shelf || self.enableDragToNotchAutoExpand {
+                self.openIslandTab(.shelf, pinned: false)
+            }
         }
         panel.contentView = hostingView
         
@@ -234,7 +560,41 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     }
     
     public func toggleExpanded() {
+        if !isExpanded {
+            activeIslandTab = .assistant
+        }
         setExpanded(!isExpanded, reason: isExpanded ? .collapsed : .pinned)
+    }
+    
+    /// Opens a specific Dynamic Island tab (`assistant`, `clipboard`, or `shelf`) and expands the panel.
+    public func openIslandTab(_ tab: DynamicIslandTab, pinned: Bool = true) {
+        let resolvedTab: DynamicIslandTab = (tab == .shelf && !enableNotchFileShelf) ? .assistant : tab
+        activeIslandTab = resolvedTab
+        if pinned {
+            revealForUrgentPrompt()
+        } else {
+            setExpanded(true, reason: .hover)
+        }
+    }
+    
+    /// True when the collapsed notch strip should accept an incoming drag-and-drop hover/drop.
+    public var shouldAcceptCollapsedNotchDrop: Bool {
+        enableNotchFileShelf
+            && enableDragToNotchAutoExpand
+            && (!isFullscreenSpaceActive || fullscreenBehavior == .alwaysShow)
+    }
+
+    /// Toggles the Clipboard History tab in the Dynamic Island (`⌥⇧V`).
+    public func toggleClipboardHistory() {
+        if SafetyPolicyGate.shared.activeRequest != nil {
+            revealForUrgentPrompt()
+            return
+        }
+        if isExpanded && activeIslandTab == .clipboard {
+            setExpanded(false, reason: .collapsed)
+        } else {
+            openIslandTab(.clipboard, pinned: true)
+        }
     }
     
     public func setExpanded(_ expanded: Bool) {
@@ -257,18 +617,22 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         }
         
         guard isExpanded != expanded else {
-            if expanded && reason == .pinned {
+            if !expanded {
+                isFileDragHoveredOverNotch = false
+                applyFullscreenVisibility()
+            } else if expanded && reason == .pinned {
                 expansionReason = .pinned
                 if !NSApp.isActive {
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 panel?.makeKeyAndOrderFront(nil)
-            } else if !expanded {
-                applyFullscreenVisibility()
             }
             return
         }
         
+        if !expanded {
+            isFileDragHoveredOverNotch = false
+        }
         isExpanded = expanded
         expansionReason = expanded ? reason : .collapsed
         let shouldHideAfterCollapse = !expanded
@@ -579,32 +943,115 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     
     private func installMouseMonitors() {
         if globalMouseMonitor == nil {
-            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-                self?.handleMonitoredPointerEvent()
+            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+                self?.handleMonitoredPointerEvent(isMouseUp: event.type == .leftMouseUp)
             }
         }
         if localMouseMonitor == nil {
-            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-                self?.handleMonitoredPointerEvent()
+            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+                self?.handleMonitoredPointerEvent(isMouseUp: event.type == .leftMouseUp)
                 return event
             }
         }
     }
     
-    private nonisolated func handleMonitoredPointerEvent() {
+    private nonisolated func handleMonitoredPointerEvent(isMouseUp: Bool = false) {
         if Thread.isMainThread {
             MainActor.assumeIsolated {
-                self.evaluatePointerLocationIfRelevant()
+                if isMouseUp {
+                    self.handleDragSessionEnded()
+                } else {
+                    self.evaluatePointerLocationIfRelevant()
+                }
             }
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.evaluatePointerLocationIfRelevant()
+                if isMouseUp {
+                    self?.handleDragSessionEnded()
+                } else {
+                    self?.evaluatePointerLocationIfRelevant()
+                }
             }
         }
     }
     
+    internal func beginInternalPanelDragInteraction() {
+        isInternalPanelDragInteraction = true
+        lastIdleDragPasteboardChangeCount = NSPasteboard(name: .drag).changeCount
+        isFileDragHoveredOverNotch = false
+    }
+
+    public func endInternalPanelDragInteraction() {
+        handleDragSessionEnded()
+    }
+
+    private func handleDragSessionEnded() {
+        lastIdleDragPasteboardChangeCount = NSPasteboard(name: .drag).changeCount
+        isInternalPanelDragInteraction = false
+        if isFileDragHoveredOverNotch {
+            isFileDragHoveredOverNotch = false
+        }
+        if isExpanded && expansionReason == .hover {
+            evaluatePointerLocation(NSEvent.mouseLocation, isExternalDragActive: false)
+        }
+    }
+    
+    private func handleDragDropHover(_ hovering: Bool) {
+        if hovering {
+            guard enableNotchFileShelf else { return }
+            guard !isInternalShelfDragInProgress && !isInternalPanelDragInteraction else { return }
+            guard isExpanded || (enableDragToNotchAutoExpand && (!isFullscreenSpaceActive || fullscreenBehavior == .alwaysShow)) else {
+                return
+            }
+            if !isExpanded {
+                isFileDragHoveredOverNotch = true
+                isCursorInsideNotch = true
+                activeIslandTab = .shelf
+                cancelHoverCollapse()
+                setExpanded(true, reason: .hover)
+            } else if activeIslandTab == .shelf || enableDragToNotchAutoExpand {
+                isFileDragHoveredOverNotch = true
+                isCursorInsideNotch = true
+                if enableDragToNotchAutoExpand {
+                    activeIslandTab = .shelf
+                }
+                cancelHoverCollapse()
+            }
+        } else {
+            lastIdleDragPasteboardChangeCount = NSPasteboard(name: .drag).changeCount
+            isFileDragHoveredOverNotch = false
+            evaluatePointerLocation(NSEvent.mouseLocation)
+        }
+    }
+    
+    private func isSystemDragSessionActive() -> Bool {
+        if (NSEvent.pressedMouseButtons & 1) == 0 && isInternalPanelDragInteraction {
+            isInternalPanelDragInteraction = false
+        }
+        if isInternalShelfDragInProgress || isInternalPanelDragInteraction {
+            lastIdleDragPasteboardChangeCount = NSPasteboard(name: .drag).changeCount
+            return false
+        }
+        let dragPasteboard = NSPasteboard(name: .drag)
+        guard (NSEvent.pressedMouseButtons & 1) != 0 else {
+            lastIdleDragPasteboardChangeCount = dragPasteboard.changeCount
+            return false
+        }
+        let dragCount = dragPasteboard.changeCount
+        guard dragCount != lastIdleDragPasteboardChangeCount else {
+            return false
+        }
+        guard let types = dragPasteboard.types, !types.isEmpty else {
+            return false
+        }
+        return true
+    }
+    
     private func evaluatePointerLocationIfRelevant() {
         guard let panel = panel else { return }
+        if !isSystemDragSessionActive() && isFileDragHoveredOverNotch {
+            isFileDragHoveredOverNotch = false
+        }
         if !isExpanded && (isHiddenForFullscreen || (isFullscreenSpaceActive && fullscreenBehavior != .alwaysShow)) {
             return
         }
@@ -637,36 +1084,55 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         if inside {
             guard !(isFullscreenSpaceActive && fullscreenBehavior != .alwaysShow) else {
                 isCursorInsideNotch = false
+                isFileDragHoveredOverNotch = false
                 cancelHoverExpansion()
                 return
             }
             isCursorInsideNotch = true
             cancelHoverCollapse()
             if !isExpanded {
-                scheduleHoverExpansion()
+                if isSystemDragSessionActive() {
+                    if enableNotchFileShelf && enableDragToNotchAutoExpand {
+                        isFileDragHoveredOverNotch = true
+                        activeIslandTab = .shelf
+                        cancelHoverExpansion()
+                        setExpanded(true, reason: .hover)
+                    }
+                } else if !(isInternalShelfDragInProgress || isInternalPanelDragInteraction) {
+                    scheduleHoverExpansion()
+                }
             }
         } else {
             evaluatePointerLocation(NSEvent.mouseLocation)
         }
     }
     
-    internal func evaluatePointerLocation(_ location: NSPoint) {
-        guard let panel = panel else { return }
+    internal func evaluatePointerLocation(_ location: NSPoint, isExternalDragActive: Bool? = nil) {
         let screen = NSScreen.screens.first(where: { $0.frame.contains(location) }) ?? NSScreen.main ?? NSScreen.screens.first
         guard let activeScreen = screen else { return }
+        if isExternalDragActive == nil && (NSEvent.pressedMouseButtons & 1) == 0 && isInternalPanelDragInteraction {
+            isInternalPanelDragInteraction = false
+        }
+        let computedDragActive = isExternalDragActive ?? isSystemDragSessionActive()
+        let internalDrag = isInternalShelfDragInProgress || isInternalPanelDragInteraction
+        let dragActive = !internalDrag && computedDragActive
         
         if !isExpanded {
             if isHiddenForFullscreen || (isFullscreenSpaceActive && fullscreenBehavior != .alwaysShow) {
                 isCursorInsideNotch = false
+                isFileDragHoveredOverNotch = false
                 cancelHoverExpansion()
                 return
             }
             // Extend trigger rect right up to screen.maxY so moving cursor into hardware camera notch always fires.
-            // During collapse morph, evaluate against collapsed notch bounds rather than the temporarily wider clear panel.
+            // During collapse morph or headless testing, evaluate against collapsed notch bounds rather than a wider clear panel.
             let collapsedSize = effectiveCollapsedSize(on: activeScreen)
-            let baseTriggerFrame = collapseFinalizeWorkItem != nil
-                ? calculateFrame(width: collapsedSize.width, height: collapsedSize.height, on: activeScreen)
-                : panel.frame
+            let baseTriggerFrame: NSRect
+            if let panel, collapseFinalizeWorkItem == nil {
+                baseTriggerFrame = panel.frame
+            } else {
+                baseTriggerFrame = calculateFrame(width: collapsedSize.width, height: collapsedSize.height, on: activeScreen)
+            }
             var triggerRect = baseTriggerFrame.insetBy(dx: -12, dy: -6)
             let topGap = max(0, activeScreen.frame.maxY - triggerRect.maxY)
             triggerRect.size.height += topGap + 4
@@ -674,21 +1140,43 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             let inside = triggerRect.contains(location)
             isCursorInsideNotch = inside
             if inside {
-                scheduleHoverExpansion()
+                if dragActive {
+                    if enableNotchFileShelf && enableDragToNotchAutoExpand {
+                        isFileDragHoveredOverNotch = true
+                        activeIslandTab = .shelf
+                        cancelHoverExpansion()
+                        cancelHoverCollapse()
+                        setExpanded(true, reason: .hover)
+                    } else {
+                        isFileDragHoveredOverNotch = false
+                        cancelHoverExpansion()
+                    }
+                } else if !internalDrag {
+                    isFileDragHoveredOverNotch = false
+                    scheduleHoverExpansion()
+                }
             } else {
+                isFileDragHoveredOverNotch = false
                 cancelHoverExpansion()
             }
         } else {
-            var activeRect = panel.frame.insetBy(dx: -24, dy: -24)
+            let activeBaseFrame = panel?.frame ?? expandedWindowFrame(on: activeScreen)
+            var activeRect = activeBaseFrame.insetBy(dx: -24, dy: -24)
             let topGap = max(0, activeScreen.frame.maxY - activeRect.maxY)
             activeRect.size.height += topGap + 8
             
             let inside = activeRect.contains(location)
             isCursorInsideNotch = inside
             if inside {
+                isFileDragHoveredOverNotch = dragActive
+                    && enableNotchFileShelf
+                    && (activeIslandTab == .shelf || enableDragToNotchAutoExpand)
                 cancelHoverCollapse()
-            } else if expansionReason == .hover {
-                scheduleHoverCollapse()
+            } else {
+                isFileDragHoveredOverNotch = false
+                if expansionReason == .hover {
+                    scheduleHoverCollapse()
+                }
             }
         }
     }
@@ -699,6 +1187,7 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             guard let self = self else { return }
             self.hoverExpandWorkItem = nil
             guard !self.isExpanded, self.isCursorInsideNotch else { return }
+            self.activeIslandTab = .assistant
             self.setExpanded(true, reason: .hover)
         }
         hoverExpandWorkItem = work
@@ -730,7 +1219,7 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
     
     private var shouldRemainExpanded: Bool {
         let voice = VoiceActivationEngine.shared
-        if isCommandInputActive || SafetyPolicyGate.shared.activeRequest != nil {
+        if isCommandInputActive || isFileDragHoveredOverNotch || SafetyPolicyGate.shared.activeRequest != nil {
             return true
         }
         switch voice.state {

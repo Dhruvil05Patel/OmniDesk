@@ -19,12 +19,14 @@ public final class GlobalHotKeyManager {
     private var assistantHotKeyRef: EventHotKeyRef?
     private var dictationHotKeyRef: EventHotKeyRef?
     private var rewriteHotKeyRef: EventHotKeyRef?
+    private var clipboardHotKeyRef: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
     private var onTrigger: (@MainActor () -> Void)?
     private var onMuteTrigger: (@MainActor () -> Void)?
     private var onAssistantTrigger: (@MainActor () -> Void)?
     private var onDictationTrigger: (@MainActor () -> Void)?
     private var onRewriteTrigger: (@MainActor () -> Void)?
+    private var onClipboardTrigger: (@MainActor () -> Void)?
     
     private init() {}
     
@@ -153,6 +155,34 @@ public final class GlobalHotKeyManager {
         }
     }
     
+    /// Registers the Clipboard History notch toggle hotkey (Option + Shift + V = kVK_ANSI_V, ID 6).
+    public func registerClipboardHotKey(onTrigger: @escaping @MainActor () -> Void) {
+        self.onClipboardTrigger = onTrigger
+        setupEventHandlerIfNeeded()
+        
+        if let existing = clipboardHotKeyRef {
+            UnregisterEventHotKey(existing)
+            clipboardHotKeyRef = nil
+        }
+        
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4F4D4E49), id: 6) // 'OMNI' id 6
+        let modifiers = UInt32(optionKey | shiftKey)
+        let keyCode = UInt32(kVK_ANSI_V)
+        
+        let status = RegisterEventHotKey(
+            keyCode,
+            modifiers,
+            hotKeyID,
+            GetEventDispatcherTarget(),
+            0,
+            &clipboardHotKeyRef
+        )
+        
+        if status != noErr {
+            print("⚠️ [GlobalHotKeyManager] Failed to register Option+Shift+V clipboard hotkey, error code:", status)
+        }
+    }
+    
     private func setupEventHandlerIfNeeded() {
         guard eventHandler == nil else { return }
         
@@ -200,6 +230,10 @@ public final class GlobalHotKeyManager {
                     Task { @MainActor in
                         manager.onRewriteTrigger?()
                     }
+                } else if hotKeyID.id == 6 {
+                    Task { @MainActor in
+                        manager.onClipboardTrigger?()
+                    }
                 }
                 return noErr
             },
@@ -230,6 +264,10 @@ public final class GlobalHotKeyManager {
         if let ref = rewriteHotKeyRef {
             UnregisterEventHotKey(ref)
             rewriteHotKeyRef = nil
+        }
+        if let ref = clipboardHotKeyRef {
+            UnregisterEventHotKey(ref)
+            clipboardHotKeyRef = nil
         }
         if let handler = eventHandler {
             RemoveEventHandler(handler)

@@ -69,6 +69,7 @@ public final class SafetyPolicyGate: ObservableObject {
     public static let autoApproveCursorDictationKey = "omni_auto_approve_dictation"
     public static let autoApproveLiveActivityToolsKey = "omni_auto_approve_live_activity_tools"
     public static let autoApproveSystemAndWindowControlsKey = "omni_auto_approve_system_window_controls"
+    public static let autoApproveClipboardAndShelfKey = "omni_auto_approve_clipboard_shelf"
     
     @Published public var activeRequest: PendingConfirmationRequest? = nil
     @Published public private(set) var sessionWhitelist: Set<String> = []
@@ -103,6 +104,14 @@ public final class SafetyPolicyGate: ObservableObject {
             }
         }
     }
+    /// Allows reversible clipboard history actions (`clipboard_manage`) and notch shelf actions (`shelf_manage`) without modal confirmation.
+    @Published public var autoApproveClipboardAndShelf: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(autoApproveClipboardAndShelf, forKey: Self.autoApproveClipboardAndShelfKey)
+            }
+        }
+    }
     public var defaultTimeoutSeconds: Int = 60
     public var onConfirmationPromptRequested: ((PendingConfirmationRequest) -> Void)?
     
@@ -122,6 +131,35 @@ public final class SafetyPolicyGate: ObservableObject {
         "com.omnidesk.system:system_audio_control",
         "com.omnidesk.system:system_display_brightness"
     ]
+    private static let autoApprovableClipboardActions: Set<String> = [
+        "copy_item",
+        "pin",
+        "unpin",
+        "transform"
+    ]
+    private static let autoApprovableShelfActions: Set<String> = [
+        "add_paths",
+        "reveal_in_finder",
+        "remove_item"
+    ]
+    
+    private static func isAutoApprovableClipboardOrShelfAction(
+        connectorId: String,
+        toolName: String,
+        arguments: [String: Any]
+    ) -> Bool {
+        let action = (arguments["action"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        
+        if connectorId == "com.omnidesk.clipboard" && toolName == "clipboard_manage" {
+            return autoApprovableClipboardActions.contains(action)
+        }
+        if connectorId == "com.omnidesk.shelf" && toolName == "shelf_manage" {
+            return autoApprovableShelfActions.contains(action)
+        }
+        return false
+    }
     
     private let isSharedInstance: Bool
     private var countdownTimer: Timer?
@@ -130,13 +168,15 @@ public final class SafetyPolicyGate: ObservableObject {
     public convenience init(
         autoApproveCursorDictation: Bool? = nil,
         autoApproveLiveActivityTools: Bool? = nil,
-        autoApproveSystemAndWindowControls: Bool? = nil
+        autoApproveSystemAndWindowControls: Bool? = nil,
+        autoApproveClipboardAndShelf: Bool? = nil
     ) {
         self.init(
             isShared: false,
             autoApproveCursorDictation: autoApproveCursorDictation,
             autoApproveLiveActivityTools: autoApproveLiveActivityTools,
-            autoApproveSystemAndWindowControls: autoApproveSystemAndWindowControls
+            autoApproveSystemAndWindowControls: autoApproveSystemAndWindowControls,
+            autoApproveClipboardAndShelf: autoApproveClipboardAndShelf
         )
     }
     
@@ -144,7 +184,8 @@ public final class SafetyPolicyGate: ObservableObject {
         isShared: Bool,
         autoApproveCursorDictation: Bool? = nil,
         autoApproveLiveActivityTools: Bool? = nil,
-        autoApproveSystemAndWindowControls: Bool? = nil
+        autoApproveSystemAndWindowControls: Bool? = nil,
+        autoApproveClipboardAndShelf: Bool? = nil
     ) {
         self.isSharedInstance = isShared
         if let autoApproveCursorDictation {
@@ -169,6 +210,14 @@ public final class SafetyPolicyGate: ObservableObject {
             self.autoApproveSystemAndWindowControls = persisted
         } else {
             self.autoApproveSystemAndWindowControls = true
+        }
+        
+        if let autoApproveClipboardAndShelf {
+            self.autoApproveClipboardAndShelf = autoApproveClipboardAndShelf
+        } else if let persisted = UserDefaults.standard.object(forKey: Self.autoApproveClipboardAndShelfKey) as? Bool {
+            self.autoApproveClipboardAndShelf = persisted
+        } else {
+            self.autoApproveClipboardAndShelf = true
         }
     }
     
@@ -195,6 +244,13 @@ public final class SafetyPolicyGate: ObservableObject {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveSystemAndWindowControls && Self.systemAndWindowAutoApproveToolKeys.contains(key) {
+                return ApprovalDecisionResult(status: .autoApproved)
+            }
+            if autoApproveClipboardAndShelf && Self.isAutoApprovableClipboardOrShelfAction(
+                connectorId: connector.id,
+                toolName: tool.name,
+                arguments: arguments
+            ) {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveReversibleActions || sessionWhitelist.contains(key) {
@@ -501,6 +557,58 @@ public final class SafetyPolicyGate: ObservableObject {
                 return "Open macOS Focus Settings."
             default:
                 return "Execute system power or connectivity action: \(action)."
+            }
+            
+        case "clipboard_search":
+            let query = (arguments["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let query, !query.isEmpty {
+                return "Search clipboard history for '\(query)'."
+            }
+            let pinnedOnly = arguments["pinned_only"] as? Bool ?? false
+            return pinnedOnly
+                ? "Inspect pinned clipboard history items."
+                : "Inspect recent clipboard history items."
+            
+        case "clipboard_manage":
+            let action = (arguments["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch action {
+            case "copy_item":
+                return "Copy selected clipboard history entry back to the pasteboard."
+            case "paste_item":
+                let rawApp = (arguments["app_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let app = (rawApp?.isEmpty == false ? rawApp : nil) ?? "active app"
+                return "Paste selected clipboard history entry into '\(app)'."
+            case "pin":
+                return "Pin clipboard history entry."
+            case "unpin":
+                return "Unpin clipboard history entry."
+            case "delete_item":
+                return "Delete selected entry from clipboard history."
+            case "transform":
+                let preset = (arguments["preset"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = (preset?.isEmpty == false ? preset : nil) ?? "custom instruction"
+                return "Transform clipboard text using '\(label)'."
+            default:
+                return "Manage clipboard history entry: \(action)."
+            }
+            
+        case "shelf_list":
+            return "Inspect files and snippets staged on the Notch Drop Shelf."
+            
+        case "shelf_manage":
+            let action = (arguments["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch action {
+            case "add_paths":
+                let count = (arguments["paths"] as? [Any])?.count ?? ((arguments["paths"] as? String) != nil ? 1 : 0)
+                return "Stage \(count) file(s) onto the Notch Drop Shelf."
+            case "remove_item":
+                return "Remove staged item from the Notch Drop Shelf."
+            case "clear":
+                return "Clear all staged items from the Notch Drop Shelf."
+            case "reveal_in_finder":
+                return "Reveal staged Notch Shelf item in Finder."
+            default:
+                return "Manage Notch Drop Shelf: \(action)."
             }
             
         default:

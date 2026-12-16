@@ -80,6 +80,12 @@ public final class ActionHandler: @unchecked Sendable {
             }
         )
         register(connector: windowManagement)
+        
+        let clipboard = ClipboardConnector()
+        register(connector: clipboard)
+        
+        let shelf = NotchShelfConnector()
+        register(connector: shelf)
     }
     
     public func register(connector: any Connector) {
@@ -184,6 +190,15 @@ public final class ActionHandler: @unchecked Sendable {
             "next display", "previous display", "other display", "other monitor", "second monitor",
             "second screen", "move window", "resize", "split screen", "restore window",
             "restore position", "undo window", "undo tile"
+        ]),
+        ("com.omnidesk.clipboard", [
+            "clipboard", "copied", "copy history", "paste history", "pasteboard",
+            "recent copy", "last copied", "copied earlier", "pinned clip", "snippet",
+            "summarize clipboard", "format json", "clean clipboard"
+        ]),
+        ("com.omnidesk.shelf", [
+            "shelf", "notch shelf", "drop shelf", "staged file", "staged files",
+            "dragged file", "file shelf", "stage file", "reveal in finder", "clear shelf"
         ])
     ]
     
@@ -198,7 +213,9 @@ public final class ActionHandler: @unchecked Sendable {
         ("text_", "com.omnidesk.text"),
         ("live_activity_", "com.omnidesk.live_activities"),
         ("system_", "com.omnidesk.system"),
-        ("window_", "com.omnidesk.windows")
+        ("window_", "com.omnidesk.windows"),
+        ("clipboard_", "com.omnidesk.clipboard"),
+        ("shelf_", "com.omnidesk.shelf")
     ]
     
     /// Selects relevant built-in connectors (plus any custom/test connectors) using prompt and recent session signals.
