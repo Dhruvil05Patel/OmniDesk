@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ThemeManager.shared.applyTheme()
         DynamicIslandPanelController.shared.start()
         MenuBarExtraController.shared.start()
+        ClipboardHistoryManager.shared.start()
         
         GlobalHotKeyManager.shared.registerDefaultHotKey {
             DynamicIslandPanelController.shared.toggleExpanded()
@@ -34,9 +35,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         GlobalHotKeyManager.shared.registerRewriteHotKey {
             MainViewModel.shared.triggerSelectionRewrite()
         }
+        
+        GlobalHotKeyManager.shared.registerClipboardHotKey {
+            DynamicIslandPanelController.shared.toggleClipboardHistory()
+        }
     }
     
     func applicationWillTerminate(_ notification: Notification) {
+        ClipboardHistoryManager.shared.stop()
         DynamicIslandPanelController.shared.stop()
         VoiceActivationEngine.shared.concludeCommandRecording()
         SafetyPolicyGate.shared.abortAllPendingRequests()

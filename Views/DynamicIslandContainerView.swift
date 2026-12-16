@@ -181,6 +181,8 @@ public struct DynamicIslandContainerView: View {
     @ObservedObject private var timerManager: FocusTimerManager = .shared
     @ObservedObject private var mediaMonitor: MediaPlaybackMonitor = .shared
     @ObservedObject private var calendarMonitor: CalendarCountdownMonitor = .shared
+    @ObservedObject private var clipboardManager: ClipboardHistoryManager = .shared
+    @ObservedObject private var shelfManager: NotchShelfManager = .shared
     
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -241,9 +243,13 @@ public struct DynamicIslandContainerView: View {
             }
         }
         .onChange(of: controller.isExpanded) { _, expanded in
-            if expanded && controller.expansionReason == .pinned && policyGate.activeRequest == nil && !isCursorDictating {
+            if expanded && controller.activeIslandTab == .assistant && controller.expansionReason == .pinned && policyGate.activeRequest == nil && !isCursorDictating {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    guard controller.isExpanded, policyGate.activeRequest == nil, !isCursorDictating else { return }
+                    guard controller.isExpanded,
+                          controller.activeIslandTab == .assistant,
+                          controller.expansionReason == .pinned,
+                          policyGate.activeRequest == nil,
+                          !isCursorDictating else { return }
                     isCommandFieldFocused = true
                 }
             } else if !expanded {
@@ -252,11 +258,29 @@ public struct DynamicIslandContainerView: View {
             }
         }
         .onChange(of: controller.expansionReason) { _, reason in
-            if controller.isExpanded && reason == .pinned && policyGate.activeRequest == nil && !isCursorDictating {
+            if controller.isExpanded && controller.activeIslandTab == .assistant && reason == .pinned && policyGate.activeRequest == nil && !isCursorDictating {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    guard controller.isExpanded, policyGate.activeRequest == nil, !isCursorDictating else { return }
+                    guard controller.isExpanded,
+                          controller.activeIslandTab == .assistant,
+                          controller.expansionReason == .pinned,
+                          policyGate.activeRequest == nil,
+                          !isCursorDictating else { return }
                     isCommandFieldFocused = true
                 }
+            }
+        }
+        .onChange(of: controller.activeIslandTab) { _, newTab in
+            if newTab == .assistant && controller.isExpanded && controller.expansionReason == .pinned && policyGate.activeRequest == nil && !isCursorDictating {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    guard controller.isExpanded,
+                          controller.activeIslandTab == .assistant,
+                          controller.expansionReason == .pinned,
+                          policyGate.activeRequest == nil,
+                          !isCursorDictating else { return }
+                    isCommandFieldFocused = true
+                }
+            } else if newTab != .assistant {
+                isCommandFieldFocused = false
             }
         }
         .onChange(of: policyGate.activeRequest?.id) { _, _ in
@@ -783,23 +807,30 @@ public struct DynamicIslandContainerView: View {
         let expandedShape = DynamicIslandNotchShape(topCurveRadius: 10, bottomCornerRadius: 24)
         let topPadding: CGFloat = controller.hasNotch ? 10 : 12
         let headerMinHeight: CGFloat = controller.hasNotch ? max(28, controller.activeNotchRect.height - 8) : 28
-        let chromeOverhead: CGFloat = topPadding + headerMinHeight + 12 + 16 + 14 + 2
+        let effectiveHeaderHeight = max(headerMinHeight, measuredHeaderHeight)
+        let chromeOverhead: CGFloat = topPadding + effectiveHeaderHeight + 12 + 16 + 14 + 2
         let maxBodyHeight = max(120, controller.maxExpandedContentHeight - max(76, ceil(chromeOverhead)))
         let targetBodyHeight = min(
             max(measuredExpandedBodyHeight > 0 ? measuredExpandedBodyHeight : 120, 100),
             maxBodyHeight
         )
-        let targetTotalHeight = topPadding + max(headerMinHeight, measuredHeaderHeight) + 12 + targetBodyHeight + 16 + 14 + 2
+        let targetTotalHeight = topPadding + effectiveHeaderHeight + 12 + targetBodyHeight + 16 + 14 + 2
         
         return VStack(spacing: 12) {
-            // Header Bar (splits cleanly around physical notch when present and remains pinned at top)
-            headerBar
-                .frame(minHeight: headerMinHeight)
-                .background(
-                    GeometryReader { headerProxy in
-                        Color.clear.preference(key: HeaderHeightPreferenceKey.self, value: headerProxy.size.height)
-                    }
-                )
+            // Header Bar & Mode Tabs (pinned cleanly above scrolling body)
+            VStack(spacing: 8) {
+                headerBar
+                    .frame(minHeight: headerMinHeight)
+
+                if policyGate.activeRequest == nil {
+                    islandTabSwitcher
+                }
+            }
+            .background(
+                GeometryReader { headerProxy in
+                    Color.clear.preference(key: HeaderHeightPreferenceKey.self, value: headerProxy.size.height)
+                }
+            )
             
             // Content Card: bounded cleanly below headerBar so neither header nor bottom curves ever clip
             boundedExpandedBody(maxBodyHeight: maxBodyHeight)
@@ -867,14 +898,16 @@ public struct DynamicIslandContainerView: View {
     
     @ViewBuilder
     private func boundedExpandedBody(maxBodyHeight: CGFloat) -> some View {
-        let isOverflowing = measuredExpandedBodyHeight > maxBodyHeight
+        let isSelfScrollingTab = (policyGate.activeRequest == nil)
+            && (controller.activeIslandTab == .clipboard || (controller.activeIslandTab == .shelf && viewModel.enableNotchFileShelf))
+        let isOverflowing = !isSelfScrollingTab && (measuredExpandedBodyHeight > maxBodyHeight)
         let resolvedHeight = min(
-            max(measuredExpandedBodyHeight > 0 ? measuredExpandedBodyHeight : 120, 100),
+            max(measuredExpandedBodyHeight > 0 ? measuredExpandedBodyHeight : 120, min(100, maxBodyHeight)),
             maxBodyHeight
         )
         
         ScrollView(.vertical, showsIndicators: isOverflowing) {
-            expandedBodyMeasurer
+            expandedBodyMeasurer(maxBodyHeight: maxBodyHeight)
         }
         .scrollDisabled(!isOverflowing)
         .frame(height: resolvedHeight)
@@ -884,8 +917,8 @@ public struct DynamicIslandContainerView: View {
         )
     }
     
-    private var expandedBodyMeasurer: some View {
-        expandedBodyContent
+    private func expandedBodyMeasurer(maxBodyHeight: CGFloat) -> some View {
+        expandedBodyContent(maxBodyHeight: maxBodyHeight)
             .fixedSize(horizontal: false, vertical: true)
             .background(
                 GeometryReader { geo in
@@ -895,12 +928,139 @@ public struct DynamicIslandContainerView: View {
     }
     
     @ViewBuilder
-    private var expandedBodyContent: some View {
+    private func expandedBodyContent(maxBodyHeight: CGFloat) -> some View {
         if let request = policyGate.activeRequest {
             approvalCard(request)
         } else {
-            standardAssistantBody
+            switch controller.activeIslandTab {
+            case .assistant:
+                standardAssistantBody
+            case .clipboard:
+                DynamicIslandClipboardView(
+                    controller: controller,
+                    viewModel: viewModel,
+                    clipboardManager: clipboardManager,
+                    maxAvailableHeight: maxBodyHeight
+                )
+            case .shelf:
+                if viewModel.enableNotchFileShelf {
+                    DynamicIslandNotchShelfView(
+                        controller: controller,
+                        viewModel: viewModel,
+                        shelfManager: shelfManager,
+                        maxAvailableHeight: maxBodyHeight
+                    )
+                } else {
+                    standardAssistantBody
+                }
+            }
         }
+    }
+    
+    private var availableIslandTabs: [DynamicIslandTab] {
+        if viewModel.enableNotchFileShelf {
+            return [.assistant, .clipboard, .shelf]
+        }
+        return [.assistant, .clipboard]
+    }
+    
+    private var islandTabSwitcher: some View {
+        let strokeColor = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return HStack(spacing: 6) {
+            ForEach(availableIslandTabs) { tab in
+                let isSelected = (controller.activeIslandTab == tab)
+                let badgeCount: Int = {
+                    switch tab {
+                    case .assistant: return 0
+                    case .clipboard: return clipboardManager.entries.count
+                    case .shelf: return shelfManager.items.count
+                    }
+                }()
+                
+                Button(action: {
+                    controller.pinExpansion()
+                    if reduceMotion {
+                        controller.activeIslandTab = tab
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            controller.activeIslandTab = tab
+                        }
+                    }
+                }) {
+                    HStack(spacing: 4.5) {
+                        Image(systemName: tab.iconName)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(isSelected ? Color.omniAccent : DynamicIslandPalette.textSecondary)
+                            .accessibilityHidden(true)
+                        
+                        Text(tab.displayName)
+                            .font(.system(size: 10.5, weight: isSelected ? .bold : .semibold, design: .rounded))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundColor(isSelected ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
+                        
+                        if badgeCount > 0 {
+                            Text("\(badgeCount)")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundColor(isSelected ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textMuted)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    isSelected
+                                        ? Color.omniAccent.opacity(0.28)
+                                        : DynamicIslandPalette.inputFill
+                                )
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 26)
+                    .background(
+                        isSelected
+                            ? Color.omniAccent.opacity(reduceTransparency ? 0.30 : 0.20)
+                            : DynamicIslandPalette.controlFill
+                    )
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(
+                                isSelected ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.72) : strokeColor,
+                                lineWidth: strokeWidth
+                            )
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help(tabHelpText(for: tab))
+                .accessibilityLabel("\(tab.displayName) tab")
+                .accessibilityValue(tabAccessibilityValue(tab: tab, isSelected: isSelected, count: badgeCount))
+                .accessibilityHint("Switches the Dynamic Island view to \(tab.displayName)")
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            }
+            
+            Spacer(minLength: 0)
+        }
+    }
+    
+    private func tabHelpText(for tab: DynamicIslandTab) -> String {
+        switch tab {
+        case .assistant:
+            return "Voice & command assistant"
+        case .clipboard:
+            return "Smart Clipboard History (⌥⇧V)"
+        case .shelf:
+            return "Notch Drag-and-Drop File Shelf"
+        }
+    }
+    
+    private func tabAccessibilityValue(tab: DynamicIslandTab, isSelected: Bool, count: Int) -> String {
+        let stateText = isSelected ? "Selected" : "Available"
+        guard count > 0, tab != .assistant else {
+            return stateText
+        }
+        return "\(stateText), \(count) items"
     }
     
     private var headerBar: some View {
@@ -1446,8 +1606,8 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var maxReplyScrollHeight: CGFloat {
-        let baselineDeduction: CGFloat = shouldShowLiveActivityStrip ? 372 : 320
-        return min(135, max(56, controller.maxExpandedContentHeight - baselineDeduction))
+        let baselineDeduction: CGFloat = shouldShowLiveActivityStrip ? 406 : 354
+        return min(135, max(48, controller.maxExpandedContentHeight - baselineDeduction))
     }
     
     private var contextChipLabel: String {
@@ -2408,6 +2568,10 @@ extension AgentToolTraceStep {
             return "System"
         } else if toolName.hasPrefix("window_") {
             return "Window"
+        } else if toolName.hasPrefix("clipboard_") {
+            return "Clipboard"
+        } else if toolName.hasPrefix("shelf_") {
+            return "Shelf"
         }
         let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
         return prefix.isEmpty ? "Tool" : prefix.capitalized

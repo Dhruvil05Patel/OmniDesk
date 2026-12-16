@@ -7,6 +7,7 @@
 
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct DashboardView: View {
     
@@ -621,6 +622,8 @@ struct SettingsView: View {
     @ObservedObject private var panelController = DynamicIslandPanelController.shared
     @ObservedObject private var timerManager = FocusTimerManager.shared
     @ObservedObject private var mediaMonitor = MediaPlaybackMonitor.shared
+    @ObservedObject private var clipboardManager = ClipboardHistoryManager.shared
+    @ObservedObject private var shelfManager = NotchShelfManager.shared
     @State private var whisperConfig = WhisperKitEngine.shared.currentConfig()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1155,6 +1158,9 @@ struct SettingsView: View {
                 
                 // System Controls & Window Tiling Section
                 systemAndWindowControlsSection
+                
+                // Smart Clipboard & Notch File Shelf Section
+                clipboardAndShelfSection
                 
                 // Appearance Section
             VStack(alignment: .leading, spacing: 10) {
@@ -1837,6 +1843,457 @@ struct SettingsView: View {
         .minimalCard(padding: 14, cornerRadius: 10)
     }
     
+    private var clipboardAndShelfSection: some View {
+        let maxOptions = ClipboardHistoryManager.allowedMaxItemsOptions
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                    .accessibilityHidden(true)
+                
+                Text("CLIPBOARD & NOTCH SHELF")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+                
+                Spacer(minLength: 6)
+                
+                Text("\(clipboardManager.entries.count) saved")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(Color.omniTextSecondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Color.omniPillBackground)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
+                    )
+                    .accessibilityLabel("\(clipboardManager.entries.count) clipboard entries stored")
+            }
+            
+            Toggle(isOn: $viewModel.enableClipboardHistory) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Capture Clipboard History")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Saves copied text, links, images, and files while skipping password managers and transient pastes")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Capture Clipboard History")
+            .accessibilityValue(viewModel.enableClipboardHistory ? "Enabled" : "Disabled")
+            .accessibilityHint("Observes macOS pasteboard changes while excluding concealed password manager entries")
+            
+            Toggle(isOn: $viewModel.persistEncryptedClipboardHistory) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Persist Encrypted History (AES-GCM)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Encrypts history with a 256-bit macOS Keychain key; disabling wipes the encrypted file")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Persist Encrypted History (AES-GCM)")
+            .accessibilityValue(viewModel.persistEncryptedClipboardHistory ? "Enabled" : "Disabled")
+            .accessibilityHint("Stores clipboard history encrypted at rest on disk using AES-GCM")
+            
+            // Max Items Picker (25 / 50 / 100)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("Max Items")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Spacer(minLength: 8)
+                    Text("\(viewModel.clipboardMaxItems) entries")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(Color.omniAccent)
+                        .accessibilityHidden(true)
+                }
+                
+                HStack(spacing: 6) {
+                    ForEach(maxOptions, id: \.self) { option in
+                        let isSelected = (viewModel.clipboardMaxItems == option)
+                        Button(action: {
+                            if reduceMotion {
+                                viewModel.clipboardMaxItems = option
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    viewModel.clipboardMaxItems = option
+                                }
+                            }
+                        }) {
+                            Text("\(option)")
+                                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium, design: .monospaced))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundColor(isSelected ? Color.omniTextPrimary : Color.omniTextSecondary)
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                                .background(
+                                    isSelected
+                                        ? Color.omniAccent.opacity(increaseContrast ? 0.20 : 0.14)
+                                        : Color.omniInputSurface
+                                )
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(
+                                            isSelected
+                                                ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.65)
+                                                : (increaseContrast ? Color.omniBorderHover : Color.omniBorder),
+                                            lineWidth: isSelected ? 1.5 : strokeWidth
+                                        )
+                                )
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(OmniTactileButtonStyle())
+                        .help("Retain up to \(option) unpinned clipboard items")
+                        .accessibilityLabel("Max clipboard items \(option)")
+                        .accessibilityValue(isSelected ? "Selected" : "Available")
+                        .accessibilityHint("Caps unpinned clipboard history at \(option) items")
+                        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                    }
+                }
+            }
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            Toggle(isOn: $viewModel.enableNotchFileShelf) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Enable Notch Drop Shelf")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Adds a drag-and-drop staging shelf tab inside the notch Dynamic Island (\(shelfManager.items.count) staged)")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Enable Notch Drop Shelf")
+            .accessibilityValue(viewModel.enableNotchFileShelf ? "Enabled" : "Disabled")
+            .accessibilityHint("Shows the Shelf tab in the Dynamic Island for staging files, links, and snippets")
+            
+            Toggle(isOn: $viewModel.enableDragToNotchAutoExpand) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Auto-Expand Shelf on Notch Drag")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(viewModel.enableNotchFileShelf ? Color.omniTextPrimary : Color.omniTextMuted)
+                    Text("Expands directly to the Shelf when dragging items toward the camera notch (honors Fullscreen Behavior)")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .disabled(!viewModel.enableNotchFileShelf)
+            .opacity(viewModel.enableNotchFileShelf ? 1.0 : 0.6)
+            .accessibilityLabel("Auto-Expand Shelf on Notch Drag")
+            .accessibilityValue(viewModel.enableDragToNotchAutoExpand ? "Enabled" : "Disabled")
+            .accessibilityHint("Automatically opens the Shelf tab when dragging external items toward the top notch")
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            Toggle(isOn: $viewModel.autoApproveClipboardAndShelf) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Instant Agent Clipboard & Shelf Actions")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Auto-approves copy, pin, transform, and shelf stage/reveal; paste, delete, and shelf clear confirm via Safety Gate")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Instant Agent Clipboard and Shelf Actions")
+            .accessibilityValue(viewModel.autoApproveClipboardAndShelf ? "Enabled" : "Disabled")
+            .accessibilityHint("Auto-approves copy, pin, transform, and shelf staging or reveal while requiring confirmation for paste, delete, and shelf clear")
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            excludedClipboardAppsSection
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    openClipboardCapsuleButton
+                    openShelfCapsuleButton
+                    Spacer(minLength: 4)
+                    clearClipboardHistoryCapsuleButton
+                }
+                
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        openClipboardCapsuleButton
+                        openShelfCapsuleButton
+                        Spacer(minLength: 0)
+                    }
+                    clearClipboardHistoryCapsuleButton
+                }
+            }
+            .padding(.top, 2)
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+    
+    private var openClipboardCapsuleButton: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        return Button(action: {
+            viewModel.openClipboardHistoryInNotch()
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                    .accessibilityHidden(true)
+                Text("Open Clipboard (⌥⇧V)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(Color.omniTextPrimary)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 26)
+            .background(Color.omniAccent.opacity(0.12))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.45), lineWidth: strokeWidth)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(OmniTactileButtonStyle())
+        .help("Open Clipboard History inside the Dynamic Island (⌥⇧V)")
+        .accessibilityLabel("Open Clipboard History")
+        .accessibilityHint("Expands the Dynamic Island to the Clipboard tab using Option Shift V")
+    }
+    
+    private var openShelfCapsuleButton: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        return Button(action: {
+            viewModel.openNotchShelfInNotch()
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "tray.and.arrow.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(viewModel.enableNotchFileShelf ? Color.omniTextSecondary : Color.omniTextMuted)
+                    .accessibilityHidden(true)
+                Text("Open Shelf")
+                    .font(.system(size: 10, weight: .semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(viewModel.enableNotchFileShelf ? Color.omniTextPrimary : Color.omniTextMuted)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 26)
+            .background(Color.omniPillBackground)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(OmniTactileButtonStyle())
+        .disabled(!viewModel.enableNotchFileShelf)
+        .opacity(viewModel.enableNotchFileShelf ? 1.0 : 0.55)
+        .help(viewModel.enableNotchFileShelf ? "Open Notch Drop Shelf inside the Dynamic Island" : "Enable Notch Drop Shelf above first")
+        .accessibilityLabel("Open Notch Shelf")
+        .accessibilityHint("Expands the Dynamic Island to the Notch Drop Shelf tab")
+    }
+    
+    private var clearClipboardHistoryCapsuleButton: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 0
+        return Button(action: {
+            viewModel.clearClipboardHistory(includePinned: true)
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "trash.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .accessibilityHidden(true)
+                Text("Clear History")
+                    .font(.system(size: 10, weight: .bold))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(.white)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 26)
+            .background(Color.omniDestructiveFill)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(increaseContrast ? Color.omniBorderHover : Color.clear, lineWidth: strokeWidth)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(OmniTactileButtonStyle())
+        .help("Clear all stored clipboard history and wipe the encrypted store")
+        .accessibilityLabel("Clear Clipboard History")
+        .accessibilityHint("Deletes all saved clipboard history entries and wipes the encrypted disk file")
+    }
+    
+    private var excludedClipboardAppsSection: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        let customBundleIDs = clipboardManager.excludedBundleIdentifiers
+            .subtracting(ClipboardPrivacyConstants.defaultExcludedBundleIdentifiers)
+            .sorted()
+        let builtInLabels = ["1Password", "Bitwarden", "Keychain Access", "KeePassXC"]
+        
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Excluded Apps")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Never capture copies from built-in password managers or custom excluded apps")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                
+                Spacer(minLength: 8)
+                
+                Button(action: chooseExcludedClipboardApps) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .accessibilityHidden(true)
+                        Text("Add App…")
+                            .font(.system(size: 10, weight: .semibold))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundColor(Color.omniAccent)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 26)
+                    .background(Color.omniAccent.opacity(0.10))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.45), lineWidth: strokeWidth)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help("Choose an application to exclude from Clipboard History")
+                .accessibilityLabel("Add excluded application")
+                .accessibilityHint("Opens a file picker to exclude a macOS application from clipboard capture")
+            }
+            
+            SettingsChipFlowLayout(spacing: 6) {
+                ForEach(builtInLabels, id: \.self) { label in
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundColor(Color.omniTextSecondary)
+                            .accessibilityHidden(true)
+                        Text(label)
+                            .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundColor(Color.omniTextSecondary)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(Color.omniPillBackground)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
+                    )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Built-in excluded app: \(label)")
+                }
+                
+                ForEach(customBundleIDs, id: \.self) { bundleID in
+                    let appDisplayName = excludedAppDisplayName(for: bundleID)
+                    Button(action: {
+                        clipboardManager.excludedBundleIdentifiers.remove(bundleID)
+                    }) {
+                        HStack(spacing: 4) {
+                            Text(appDisplayName)
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundColor(Color.omniTextPrimary)
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(Color.omniTextSecondary)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 24)
+                        .background(Color.omniAccent.opacity(0.12))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.omniAccent.opacity(increaseContrast ? 0.85 : 0.40), lineWidth: strokeWidth)
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(OmniTactileButtonStyle())
+                    .help("Remove \(appDisplayName) (\(bundleID)) from excluded apps")
+                    .accessibilityLabel("Remove \(appDisplayName) from excluded apps")
+                    .accessibilityHint("Allows Clipboard History to capture items copied from \(appDisplayName)")
+                }
+            }
+        }
+    }
+    
+    private func chooseExcludedClipboardApps() {
+        let panel = NSOpenPanel()
+        panel.title = "Exclude Applications from Clipboard History"
+        panel.message = "Select macOS applications whose copied items OmniDesk should ignore."
+        panel.prompt = "Exclude"
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        
+        let applySelection: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK else { return }
+            var updated = clipboardManager.excludedBundleIdentifiers
+            for appURL in panel.urls {
+                if let bundleID = Bundle(url: appURL)?.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !bundleID.isEmpty {
+                    updated.insert(bundleID)
+                }
+            }
+            clipboardManager.excludedBundleIdentifiers = updated
+        }
+        
+        if let hostWindow = NSApp.keyWindow ?? SettingsWindowController.shared.window {
+            panel.beginSheetModal(for: hostWindow, completionHandler: applySelection)
+        } else {
+            panel.begin(completionHandler: applySelection)
+        }
+    }
+    
+    private func excludedAppDisplayName(for bundleID: String) -> String {
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            let name = FileManager.default.displayName(atPath: appURL.path)
+            if name.hasSuffix(".app") {
+                return String(name.dropLast(4))
+            }
+            if !name.isEmpty {
+                return name
+            }
+        }
+        return bundleID
+    }
+    
     private var systemAccessibilityStatusRow: some View {
         let isTrusted = viewModel.isAccessibilityTrusted
         let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
@@ -2043,6 +2500,54 @@ struct SettingsView: View {
         dismiss()
         if SettingsWindowController.shared.window?.isVisible == true {
             SettingsWindowController.shared.window?.close()
+        }
+    }
+}
+
+/// Flowing horizontal layout wrapping variable-width capsule chips cleanly onto subsequent rows.
+private struct SettingsChipFlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += rowHeight + spacing
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, currentX + size.width)
+            currentX += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: proposal.width ?? usedWidth, height: currentY + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+                currentX = bounds.minX
+                currentY += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: currentX, y: currentY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: size.width, height: size.height)
+            )
+            currentX += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

@@ -13,9 +13,9 @@ import CoreFoundation
 import CoreGraphics
 import Darwin
 
-/// Dual-path macOS text injector using Accessibility `kAXSelectedTextAttribute` when settable,
+/// Dual-path macOS text & image injector using Accessibility `kAXSelectedTextAttribute` when settable,
 /// with multi-UTI `NSPasteboard` snapshotting and `Cmd+V` synthesis fallback.
-public nonisolated final class SystemTextInjector: TextInjectionProviding, @unchecked Sendable {
+public nonisolated final class SystemTextInjector: RichPasteboardInjecting, @unchecked Sendable {
     
     private static let chromiumElectronBundlePrefixes: [String] = [
         "com.google.Chrome",
@@ -66,6 +66,34 @@ public nonisolated final class SystemTextInjector: TextInjectionProviding, @unch
         return snapshot
     }
     
+    /// Writes temporary text with `org.nspasteboard.TransientType` so clipboard managers ignore F3 cursor injection payloads.
+    @discardableResult
+    public static func writeTransientText(_ text: String, to pasteboard: NSPasteboard) -> Bool {
+        ClipboardHistoryManager.runWithInternalPasteboardSuppression(graceInterval: 0) {
+            pasteboard.clearContents()
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            item.setData(Data(), forType: ClipboardPrivacyConstants.transientPasteboardType)
+            let wrote = pasteboard.writeObjects([item])
+            ClipboardHistoryManager.acknowledgeInternalPasteboardWrite(on: pasteboard)
+            return wrote
+        }
+    }
+    
+    /// Writes temporary PNG image bytes with `org.nspasteboard.TransientType` so clipboard managers ignore transient image pastes.
+    @discardableResult
+    public static func writeTransientPNGData(_ pngData: Data, to pasteboard: NSPasteboard) -> Bool {
+        ClipboardHistoryManager.runWithInternalPasteboardSuppression(graceInterval: 0) {
+            pasteboard.clearContents()
+            let item = NSPasteboardItem()
+            item.setData(pngData, forType: .png)
+            item.setData(Data(), forType: ClipboardPrivacyConstants.transientPasteboardType)
+            let wrote = pasteboard.writeObjects([item])
+            ClipboardHistoryManager.acknowledgeInternalPasteboardWrite(on: pasteboard)
+            return wrote
+        }
+    }
+    
     /// Restores a previously captured multi-UTI pasteboard snapshot only if `changeCount` matches `expectedChangeCount`.
     @discardableResult
     public static func restorePasteboardItems(
@@ -77,21 +105,26 @@ public nonisolated final class SystemTextInjector: TextInjectionProviding, @unch
             return false
         }
         
-        pasteboard.clearContents()
-        guard !items.isEmpty else {
-            return true
-        }
-        
-        var pbItems: [NSPasteboardItem] = []
-        pbItems.reserveCapacity(items.count)
-        for itemDict in items {
-            let pbItem = NSPasteboardItem()
-            for (type, data) in itemDict {
-                pbItem.setData(data, forType: type)
+        return ClipboardHistoryManager.runWithInternalPasteboardSuppression(graceInterval: 0) {
+            pasteboard.clearContents()
+            guard !items.isEmpty else {
+                ClipboardHistoryManager.acknowledgeInternalPasteboardWrite(on: pasteboard)
+                return true
             }
-            pbItems.append(pbItem)
+            
+            var pbItems: [NSPasteboardItem] = []
+            pbItems.reserveCapacity(items.count)
+            for itemDict in items {
+                let pbItem = NSPasteboardItem()
+                for (type, data) in itemDict {
+                    pbItem.setData(data, forType: type)
+                }
+                pbItems.append(pbItem)
+            }
+            let wrote = pasteboard.writeObjects(pbItems)
+            ClipboardHistoryManager.acknowledgeInternalPasteboardWrite(on: pasteboard)
+            return wrote
         }
-        return pasteboard.writeObjects(pbItems)
     }
     
     /// Inserts or replaces text at the active cursor in the specified target process.
@@ -144,11 +177,70 @@ public nonisolated final class SystemTextInjector: TextInjectionProviding, @unch
         }
         
         // 3. Path B: Multi-UTI NSPasteboard snapshot -> Cmd+V synthesis -> race-free async restore
+        return try await performTransientCmdVPaste(
+            resolvedAppName: resolvedAppName,
+            reportedCharCount: text.count
+        ) { pasteboard in
+            Self.writeTransientText(text, to: pasteboard)
+        }
+    }
+    
+    /// Pastes PNG image bytes into the target external application using transient `NSPasteboard` + `Cmd+V` + non-clobbering restore.
+    public func insertImagePNGData(
+        _ pngData: Data,
+        intoTargetPID pid: pid_t?,
+        appName: String?
+    ) async throws -> TextInjectionResult {
+        guard !pngData.isEmpty else {
+            throw ConnectorError.invalidArguments(details: "Image payload cannot be empty.")
+        }
+        guard hasInjectionPermission() else {
+            throw ConnectorError.permissionDenied(
+                reason: "Accessibility and PostEvent permissions are required to paste images into apps. Grant access in System Settings > Privacy & Security > Accessibility."
+            )
+        }
+        
+        let appInfo = await reactivateTargetApplication(pid: pid, fallbackAppName: appName)
+        return try await performTransientCmdVPaste(
+            resolvedAppName: appInfo.appName,
+            reportedCharCount: 0
+        ) { pasteboard in
+            Self.writeTransientPNGData(pngData, to: pasteboard)
+        }
+    }
+    
+    private func reactivateTargetApplication(
+        pid: pid_t?,
+        fallbackAppName: String?
+    ) async -> (appName: String?, bundleId: String?) {
+        var resolvedAppName = fallbackAppName
+        var resolvedBundleId: String?
+        if let pid, pid > 0 {
+            let appInfo: (name: String?, bundleId: String?) = await MainActor.run {
+                guard let runningApp = NSRunningApplication(processIdentifier: pid) else {
+                    return (nil, nil)
+                }
+                runningApp.activate()
+                return (runningApp.localizedName, runningApp.bundleIdentifier)
+            }
+            if resolvedAppName == nil || resolvedAppName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+                resolvedAppName = appInfo.name
+            }
+            resolvedBundleId = appInfo.bundleId
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        return (resolvedAppName, resolvedBundleId)
+    }
+    
+    private func performTransientCmdVPaste(
+        resolvedAppName: String?,
+        reportedCharCount: Int,
+        writeTransientPayload: @escaping @Sendable (NSPasteboard) -> Bool
+    ) async throws -> TextInjectionResult {
         let (snapshot, injectedCount) = await MainActor.run {
             let pasteboard = NSPasteboard.general
             let saved = Self.extractPasteboardItems(from: pasteboard)
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            _ = writeTransientPayload(pasteboard)
             return (saved, pasteboard.changeCount)
         }
         
@@ -168,7 +260,7 @@ public nonisolated final class SystemTextInjector: TextInjectionProviding, @unch
         }
         
         return TextInjectionResult(
-            insertedCharCount: text.count,
+            insertedCharCount: reportedCharCount,
             methodUsed: .pasteboardCmdV,
             targetAppName: resolvedAppName,
             didRestorePasteboard: restored

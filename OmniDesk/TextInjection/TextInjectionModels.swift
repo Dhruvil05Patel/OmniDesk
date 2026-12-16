@@ -40,3 +40,8 @@ public nonisolated protocol TextInjectionProviding: Sendable {
     func requestInjectionPermission() -> Bool
     func insertText(_ text: String, intoTargetPID pid: pid_t?, appName: String?) async throws -> TextInjectionResult
 }
+
+/// Optional extension protocol for injecting rich pasteboard payloads (such as PNG images) via transient `Cmd+V`.
+public nonisolated protocol RichPasteboardInjecting: TextInjectionProviding {
+    func insertImagePNGData(_ pngData: Data, intoTargetPID pid: pid_t?, appName: String?) async throws -> TextInjectionResult
+}
