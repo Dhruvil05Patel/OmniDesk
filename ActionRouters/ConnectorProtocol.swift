@@ -70,8 +70,8 @@ extension ToolDefinition {
             for (key, prop) in props {
                 let propDesc: String
                 if compact {
-                    // Never clip quoted enum choices ('add_minutes', 'previous', 'sync_metadata') or format hints
-                    let propLimit = prop.description.contains("'") ? 128 : 88
+                    // Never clip quoted enum choices (including 17 window layouts) or format hints
+                    let propLimit = prop.description.contains("'") ? 280 : 88
                     propDesc = Self.compactSchemaText(prop.description, maxLength: propLimit)
                 } else {
                     propDesc = prop.description

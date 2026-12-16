@@ -68,6 +68,7 @@ public final class SafetyPolicyGate: ObservableObject {
     public static let shared = SafetyPolicyGate(isShared: true)
     public static let autoApproveCursorDictationKey = "omni_auto_approve_dictation"
     public static let autoApproveLiveActivityToolsKey = "omni_auto_approve_live_activity_tools"
+    public static let autoApproveSystemAndWindowControlsKey = "omni_auto_approve_system_window_controls"
     
     @Published public var activeRequest: PendingConfirmationRequest? = nil
     @Published public private(set) var sessionWhitelist: Set<String> = []
@@ -93,6 +94,15 @@ public final class SafetyPolicyGate: ObservableObject {
             }
         }
     }
+    /// Allows reversible window tiling (`window_arrange`) and safe appearance/audio/brightness controls without modal confirmation.
+    /// High-impact power and connectivity actions (`system_power_and_connectivity`) are never covered and always require confirmation.
+    @Published public var autoApproveSystemAndWindowControls: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(autoApproveSystemAndWindowControls, forKey: Self.autoApproveSystemAndWindowControlsKey)
+            }
+        }
+    }
     public var defaultTimeoutSeconds: Int = 60
     public var onConfirmationPromptRequested: ((PendingConfirmationRequest) -> Void)?
     
@@ -106,6 +116,12 @@ public final class SafetyPolicyGate: ObservableObject {
         "com.omnidesk.live_activities:live_activity_timer_control",
         "com.omnidesk.live_activities:live_activity_media_control"
     ]
+    private static let systemAndWindowAutoApproveToolKeys: Set<String> = [
+        "com.omnidesk.windows:window_arrange",
+        "com.omnidesk.system:system_set_appearance",
+        "com.omnidesk.system:system_audio_control",
+        "com.omnidesk.system:system_display_brightness"
+    ]
     
     private let isSharedInstance: Bool
     private var countdownTimer: Timer?
@@ -113,19 +129,22 @@ public final class SafetyPolicyGate: ObservableObject {
     
     public convenience init(
         autoApproveCursorDictation: Bool? = nil,
-        autoApproveLiveActivityTools: Bool? = nil
+        autoApproveLiveActivityTools: Bool? = nil,
+        autoApproveSystemAndWindowControls: Bool? = nil
     ) {
         self.init(
             isShared: false,
             autoApproveCursorDictation: autoApproveCursorDictation,
-            autoApproveLiveActivityTools: autoApproveLiveActivityTools
+            autoApproveLiveActivityTools: autoApproveLiveActivityTools,
+            autoApproveSystemAndWindowControls: autoApproveSystemAndWindowControls
         )
     }
     
     private init(
         isShared: Bool,
         autoApproveCursorDictation: Bool? = nil,
-        autoApproveLiveActivityTools: Bool? = nil
+        autoApproveLiveActivityTools: Bool? = nil,
+        autoApproveSystemAndWindowControls: Bool? = nil
     ) {
         self.isSharedInstance = isShared
         if let autoApproveCursorDictation {
@@ -142,6 +161,14 @@ public final class SafetyPolicyGate: ObservableObject {
             self.autoApproveLiveActivityTools = persisted
         } else {
             self.autoApproveLiveActivityTools = true
+        }
+        
+        if let autoApproveSystemAndWindowControls {
+            self.autoApproveSystemAndWindowControls = autoApproveSystemAndWindowControls
+        } else if let persisted = UserDefaults.standard.object(forKey: Self.autoApproveSystemAndWindowControlsKey) as? Bool {
+            self.autoApproveSystemAndWindowControls = persisted
+        } else {
+            self.autoApproveSystemAndWindowControls = true
         }
     }
     
@@ -165,6 +192,9 @@ public final class SafetyPolicyGate: ObservableObject {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveLiveActivityTools && Self.liveActivityToolKeys.contains(key) {
+                return ApprovalDecisionResult(status: .autoApproved)
+            }
+            if autoApproveSystemAndWindowControls && Self.systemAndWindowAutoApproveToolKeys.contains(key) {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveReversibleActions || sessionWhitelist.contains(key) {
@@ -387,6 +417,91 @@ public final class SafetyPolicyGate: ObservableObject {
             default: readable = action
             }
             return "Control media playback: \(readable)."
+            
+        case "window_list_windows":
+            let rawApp = (arguments["app_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let rawApp, !rawApp.isEmpty {
+                return "Inspect open windows for '\(rawApp)'."
+            }
+            return "Inspect visible application windows across desktop displays."
+            
+        case "window_arrange":
+            let layout = (arguments["layout"] as? String ?? "tile").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawApp = (arguments["app_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let rawApp, !rawApp.isEmpty {
+                return "Arrange '\(rawApp)' window using layout '\(layout)'."
+            }
+            return "Arrange active window using layout '\(layout)'."
+            
+        case "system_get_status":
+            return "Inspect macOS appearance, audio output, Wi-Fi, and Bluetooth status."
+            
+        case "system_set_appearance":
+            let mode = (arguments["mode"] as? String ?? "toggle").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return "Set macOS appearance to '\(mode)' mode."
+            
+        case "system_audio_control":
+            let action = (arguments["action"] as? String ?? "status").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch action {
+            case "set_volume":
+                let vol = (arguments["volume_percent"] as? Int)
+                    ?? (arguments["volume_percent"] as? Double).map { Int($0.rounded()) }
+                    ?? 0
+                return "Set system audio volume to \(max(0, min(100, vol)))%."
+            case "adjust_volume":
+                let delta = (arguments["delta_percent"] as? Int)
+                    ?? (arguments["delta_percent"] as? Double).map { Int($0.rounded()) }
+                    ?? 0
+                let clampedDelta = max(-100, min(100, delta))
+                return "Adjust system audio volume by \(clampedDelta)%."
+            case "mute":
+                return "Mute system audio output."
+            case "unmute":
+                return "Unmute system audio output."
+            case "toggle_mute":
+                return "Toggle system audio mute state."
+            case "list_outputs":
+                return "List available audio output devices."
+            case "switch_output":
+                let device = (arguments["device_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "output device"
+                return "Switch default audio output device to '\(device)'."
+            default:
+                return "Control system audio: \(action)."
+            }
+            
+        case "system_display_brightness":
+            let action = (arguments["action"] as? String ?? "up").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let steps = (arguments["steps"] as? Int)
+                ?? (arguments["steps"] as? Double).map { Int($0.rounded()) }
+                ?? 2
+            return "Adjust display brightness \(action) by \(max(1, min(16, steps))) step(s)."
+            
+        case "system_power_and_connectivity":
+            let action = (arguments["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch action {
+            case "lock_screen":
+                return "Lock the Mac screen immediately."
+            case "sleep_display":
+                return "Put the display to sleep."
+            case "sleep_mac":
+                return "Put Mac to sleep."
+            case "wifi_on":
+                return "Turn Wi-Fi ON."
+            case "wifi_off":
+                return "Turn Wi-Fi OFF."
+            case "toggle_focus":
+                let shortcut = (arguments["shortcut_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let shortcut, !shortcut.isEmpty {
+                    return "Toggle Focus mode using shortcut '\(shortcut)'."
+                }
+                return "Toggle Focus mode or open macOS Focus Settings."
+            case "open_bluetooth_settings":
+                return "Open macOS Bluetooth Settings."
+            case "open_focus_settings":
+                return "Open macOS Focus Settings."
+            default:
+                return "Execute system power or connectivity action: \(action)."
+            }
             
         default:
             return "Execute \(tool.name): \(tool.description)"
