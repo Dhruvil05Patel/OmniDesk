@@ -70,4 +70,7 @@ public static func clickElement(_ element: AXUIElement) -> Bool {
 }
 ```
 
+## 5. Window Positioning & Chromium `AXEnhancedUserInterface`
+For window snapping and multi-display coordinate conversion (`NSScreen.visibleFrame` bottom-left <-> `AXUIElement` top-left `kAXPositionAttribute` / `kAXSizeAttribute`, `Size -> Position -> Size` placement, and temporarily suppressing `"AXEnhancedUserInterface"` while respecting `NSWorkspace.shared.isVoiceOverEnabled`), see [macOS Window Tiling Skill](../macos-window-tiling/SKILL.md).
+
 For complete attribute lists and failure recovery strategies, see [AXUIElement Guide](references/axuielement-guide.md).
