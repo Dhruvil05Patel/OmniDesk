@@ -31,6 +31,7 @@
 		A1BBBSS22F7B3124001216C9 /* Safety/SafetyPolicyGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1BBBSS12F7B2C97001216C9 /* Safety/SafetyPolicyGate.swift */; };
 		A1DIC0022F7B3200001216C9 /* DynamicIslandContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1DIC0012F7B3200001216C9 /* DynamicIslandContainerView.swift */; };
 		A1DIP0022F7B3200001216C9 /* DynamicIslandPanelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1DIP0012F7B3200001216C9 /* DynamicIslandPanelController.swift */; };
+		A1F6C0022F7B3200001216C9 /* NotchClipboardAndShelfViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F6C0012F7B3200001216C9 /* NotchClipboardAndShelfViews.swift */; };
 		A1GHK0022F7B3200001216C9 /* GlobalHotKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1GHK0012F7B3200001216C9 /* GlobalHotKeyManager.swift */; };
 		A1LIM0022F7B3200001216C9 /* LoginItemManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1LIM0012F7B3200001216C9 /* LoginItemManager.swift */; };
 		A1MIC0022F7B3200001216C9 /* MenuBarExtraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1MIC0012F7B3200001216C9 /* MenuBarExtraController.swift */; };
@@ -82,6 +83,7 @@
 		A1BBBSS12F7B2C97001216C9 /* Safety/SafetyPolicyGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Safety/SafetyPolicyGate.swift; sourceTree = "<group>"; };
 		A1DIC0012F7B3200001216C9 /* DynamicIslandContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DynamicIslandContainerView.swift; sourceTree = "<group>"; };
 		A1DIP0012F7B3200001216C9 /* DynamicIslandPanelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DynamicIslandPanelController.swift; sourceTree = "<group>"; };
+		A1F6C0012F7B3200001216C9 /* NotchClipboardAndShelfViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchClipboardAndShelfViews.swift; sourceTree = "<group>"; };
 		A1GHK0012F7B3200001216C9 /* GlobalHotKeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalHotKeyManager.swift; sourceTree = "<group>"; };
 		A1LIM0012F7B3200001216C9 /* LoginItemManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItemManager.swift; sourceTree = "<group>"; };
 		A1MIC0012F7B3200001216C9 /* MenuBarExtraController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarExtraController.swift; sourceTree = "<group>"; };
@@ -181,6 +183,7 @@
 				A1BBBC7F2F7B05D0001216C9 /* DashboardView.swift */,
 				A1BBBSM12F7B2C97001216C9 /* ActionConfirmationModalView.swift */,
 				A1DIC0012F7B3200001216C9 /* DynamicIslandContainerView.swift */,
+				A1F6C0012F7B3200001216C9 /* NotchClipboardAndShelfViews.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -431,6 +434,7 @@
 				A1BBBCBD2F7B2017001216C9 /* DesignTokens.swift in Sources */,
 				A1DIP0022F7B3200001216C9 /* DynamicIslandPanelController.swift in Sources */,
 				A1DIC0022F7B3200001216C9 /* DynamicIslandContainerView.swift in Sources */,
+				A1F6C0022F7B3200001216C9 /* NotchClipboardAndShelfViews.swift in Sources */,
 				A1MIC0022F7B3200001216C9 /* MenuBarExtraController.swift in Sources */,
 				A1GHK0022F7B3200001216C9 /* GlobalHotKeyManager.swift in Sources */,
 				A1LIM0022F7B3200001216C9 /* LoginItemManager.swift in Sources */,
