@@ -10,6 +10,7 @@ import SwiftUI
 struct VoiceView: View {
     @ObservedObject var voiceService: VoiceService
     @ObservedObject private var activationEngine: VoiceActivationEngine = .shared
+    @ObservedObject private var providerManager: AIProviderManager = .shared
     var isShortcutsDisabled: Bool = false
     let onCommitTranscript: (String) -> Void
     
@@ -56,10 +57,20 @@ struct VoiceView: View {
                 
                 // Model Tag + Shortcut Badge
                 HStack(spacing: 8) {
-                    Text(GroqToolTransport.defaultPrimaryModel)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundColor(Color.omniTextSecondary)
-                        .accessibilityLabel("Active model: \(GroqToolTransport.defaultPrimaryModel)")
+                    HStack(spacing: 4) {
+                        if providerManager.isOfflinePrivacyLocked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(Color.omniEmerald)
+                                .accessibilityHidden(true)
+                        }
+                        Text(providerManager.compactBadgeTitle)
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundColor(providerManager.isOfflinePrivacyLocked ? Color.omniEmerald : Color.omniTextSecondary)
+                            .lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Active model: \(providerManager.compactBadgeTitle)")
                     
                     KeyboardShortcutBadge(shortcut: isRecording ? "ESC" : "SPACE")
                         .accessibilityLabel(isRecording ? "Shortcut Escape to stop" : "Shortcut Space to record")
