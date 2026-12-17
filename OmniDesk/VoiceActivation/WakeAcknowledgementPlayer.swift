@@ -290,7 +290,9 @@ public final class WakeAcknowledgementPlayer: NSObject, ObservableObject, AVSpee
         self.onPlaybackFinished = completion
         self.isAudioOutputPlaying = true
         
-        let shouldTryOrpheus = ttsConfig.providerMode != .appleSystem
+        let isOfflineLocked = AIProviderRouter.shared.currentConfigurationSnapshot().offlineLocalOnlyMode
+        let shouldTryOrpheus = !isOfflineLocked
+            && ttsConfig.providerMode != .appleSystem
             && (!Self.isRunningUnderXCTest || hasCustomOrpheusService || allowCloudSynthesisInTests)
         
         guard shouldTryOrpheus else {

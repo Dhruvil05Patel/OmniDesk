@@ -336,6 +336,7 @@ public final class VoiceActivationEngine: ObservableObject {
         var cfg = WhisperKitEngine.shared.currentConfig()
         cfg.modelTier = tier
         WhisperKitEngine.shared.updateConfig(cfg)
+        WhisperKitModelManager.shared.refreshStatus()
     }
     
     public func setWhisperLanguageOption(_ language: WhisperLanguageOption) {

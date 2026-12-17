@@ -53,7 +53,7 @@ public nonisolated final class GroqOrpheusTTSService: OrpheusSpeechProviding, @u
     ) {
         self.endpointURL = endpointURL
         self.session = session
-        self.apiKeyProvider = apiKeyProvider ?? { AIService.resolveGroqApiKey() }
+        self.apiKeyProvider = apiKeyProvider ?? { SystemProviderKeychainStore.shared.resolveCredential(for: .groq) }
     }
     
     /// Synthesizes natural-sounding WAV speech bytes capped at 195 characters for Orpheus compatibility.
