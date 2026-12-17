@@ -106,6 +106,8 @@ public final class ActionHandler: @unchecked Sendable {
             }
         )
         register(connector: finderFiles)
+        register(connector: MeetingNotesConnector())
+        register(connector: GmailConnector())
     }
     
     public func register(connector: any Connector) {
@@ -229,6 +231,15 @@ public final class ActionHandler: @unchecked Sendable {
             "organize", "clean up downloads", "tidy", "largest file", "old files",
             "stale files", "disk usage", "rename", "move file", "trash", "spotlight",
             "mdfind", "pdf", "screenshots"
+        ]),
+        ("com.omnidesk.meetings", [
+            "meeting", "meetings", "record meeting", "recording", "transcript",
+            "transcribe", "meeting notes", "minutes", "action items", "summarize meeting",
+            "call audio", "zoom", "google meet", "slack huddle"
+        ]),
+        ("com.omnidesk.gmail", [
+            "gmail", "google mail", "email", "e-mail", "mail", "inbox",
+            "unread", "draft", "reply", "send email", "compose"
         ])
     ]
     
@@ -247,7 +258,9 @@ public final class ActionHandler: @unchecked Sendable {
         ("clipboard_", "com.omnidesk.clipboard"),
         ("shelf_", "com.omnidesk.shelf"),
         ("shortcuts_", "com.omnidesk.shortcuts"),
-        ("finder_", "com.omnidesk.files")
+        ("finder_", "com.omnidesk.files"),
+        ("meeting_", "com.omnidesk.meetings"),
+        ("gmail_", "com.omnidesk.gmail")
     ]
     
     /// Selects relevant built-in connectors (plus any custom/test connectors) using prompt and recent session signals.

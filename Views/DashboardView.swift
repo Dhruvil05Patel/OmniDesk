@@ -18,6 +18,7 @@ struct DashboardView: View {
     @ObservedObject private var policyGate = SafetyPolicyGate.shared
     @ObservedObject private var timerManager: FocusTimerManager = .shared
     @ObservedObject private var mediaMonitor: MediaPlaybackMonitor = .shared
+    @ObservedObject private var meetingManager: MeetingNotesManager = .shared
     
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -28,7 +29,7 @@ struct DashboardView: View {
     }
     
     private var hasActiveLiveActivity: Bool {
-        timerManager.activeTimer != nil || mediaMonitor.nowPlaying?.isActive == true
+        meetingManager.isRecordingOrPaused || timerManager.activeTimer != nil || mediaMonitor.nowPlaying?.isActive == true
     }
     
     var body: some View {
@@ -237,10 +238,18 @@ struct DashboardView: View {
     
     @ViewBuilder
     private var liveActivityBanner: some View {
+        let isMeetingRecording = meetingManager.isRecordingOrPaused
         let timer = timerManager.activeTimer
         let media = (mediaMonitor.nowPlaying?.isActive == true) ? mediaMonitor.nowPlaying : nil
         
         VStack(alignment: .leading, spacing: 10) {
+            if isMeetingRecording {
+                dashboardMeetingRecordingRow
+                if timer != nil || media != nil {
+                    Divider()
+                        .background(Color.omniBorder)
+                }
+            }
             if let timer {
                 dashboardTimerRow(timer)
             }
@@ -255,6 +264,58 @@ struct DashboardView: View {
             }
         }
         .minimalCard(padding: 12, cornerRadius: 12)
+    }
+    
+    private var dashboardMeetingRecordingRow: some View {
+        let isPaused = (meetingManager.state == .paused)
+        return HStack(spacing: 10) {
+            Image(systemName: "circle.fill")
+                .font(.system(size: 8))
+                .foregroundColor(isPaused ? Color.omniAmber : Color.omniRed)
+                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && !isPaused)
+                .accessibilityHidden(true)
+            
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(isPaused ? "PAUSED" : "REC") \(meetingManager.formattedElapsedDuration) • \(meetingManager.activeTitle)")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(Color.omniTextPrimary)
+                Text("Bot-Free Call Audio + Mic (\(meetingManager.liveSegments.count) segments)")
+                    .font(.system(size: 10))
+                    .foregroundColor(Color.omniTextMuted)
+            }
+            
+            Spacer()
+            
+            Button(action: { meetingManager.addHighlightMarker() }) {
+                Text("Highlight")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(Color.omniTextPrimary)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 26)
+                    .background(Color.omniPillBackground)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.omniBorder, lineWidth: 1))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(OmniTactileButtonStyle())
+            .accessibilityLabel("Highlight meeting moment")
+            
+            Button(action: {
+                Task { _ = await meetingManager.stopAndSummarize() }
+            }) {
+                Text("Stop & Save")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 26)
+                    .background(Color.omniDestructiveFill)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(OmniTactileButtonStyle())
+            .accessibilityLabel("Stop meeting capture and summarize")
+        }
     }
     
     private func dashboardTimerRow(_ timer: FocusTimerSnapshot) -> some View {
@@ -1201,6 +1262,9 @@ struct SettingsView: View {
                 // Notch Live Activities & Fullscreen Section
                 liveActivitiesSection
                 
+                // Bot-Free Meeting Notes & Local Archive Section
+                MeetingNotesSettingsSection()
+                
                 // System Controls & Window Tiling Section
                 systemAndWindowControlsSection
                 
@@ -1277,6 +1341,12 @@ struct SettingsView: View {
             
             // Intelligence Engine & AI Provider Hub
             AIProviderSettingsSection()
+            
+            // Native Gmail REST + OAuth 2.0 PKCE Section
+            GmailSettingsSection()
+            
+            // Unified macOS TCC Permissions & Capabilities Hub
+            PermissionsHubSection()
             
             // Safety & Live Connectors Testing Section
             VStack(alignment: .leading, spacing: 10) {

@@ -24,6 +24,21 @@
 	<string>OmniDesk accesses your Documents folder only when you ask to search, inspect, organize, or move files.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>OmniDesk accesses your Downloads folder only when you ask to search, inspect, organize, or move files.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>OmniDesk captures system and microphone audio locally on your Mac only when you explicitly start local meeting note recording.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.omnidesk.oauth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>omnidesk-oauth</string>
+			</array>
+		</dict>
+	</array>
 	<key>GROQ_API_KEY</key>
 	<string>$(GROQ_API_KEY)</string>
 	<key>NSAppTransportSecurity</key>
