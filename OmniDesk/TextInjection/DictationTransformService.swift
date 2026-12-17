@@ -12,7 +12,7 @@ public nonisolated final class DictationTransformService: Sendable {
     
     private let transport: any LLMToolTransportProtocol
     
-    public init(transport: any LLMToolTransportProtocol = GroqToolTransport()) {
+    public init(transport: any LLMToolTransportProtocol = AIProviderRouter.shared) {
         self.transport = transport
     }
     

@@ -20,8 +20,10 @@ class AIService {
             return nil
         }
         
-        guard let apiKey = resolveApiKey(), !apiKey.isEmpty else {
-            print("❌ GROQ_API_KEY is missing. Please set it in Secrets.xcconfig or environment.")
+        let routerSnapshot = AIProviderRouter.shared.currentConfigurationSnapshot()
+        let apiKey = resolveApiKey()
+        if apiKey == nil && !routerSnapshot.offlineLocalOnlyMode && routerSnapshot.activeProvider == .groq {
+            print("❌ GROQ_API_KEY is missing. Please set it in Settings, Secrets.xcconfig, or environment.")
             return nil
         }
         
@@ -60,6 +62,14 @@ class AIService {
         - Output strictly JSON without explanations or markdown backticks.
         """
         
+        if routerSnapshot.offlineLocalOnlyMode || routerSnapshot.activeProvider != .groq {
+            return await parseIntentViaRouter(systemPrompt: systemPrompt, userText: trimmed)
+        }
+        
+        guard let apiKey, !apiKey.isEmpty else {
+            return await parseIntentViaRouter(systemPrompt: systemPrompt, userText: trimmed)
+        }
+        
         let primaryModel = "qwen/qwen3.8-27b"
         let fallbackModel = "openai/gpt-oss-120b"
         
@@ -89,6 +99,30 @@ class AIService {
         return nil
     }
     
+    private func parseIntentViaRouter(
+        systemPrompt: String,
+        userText: String
+    ) async -> AIResponse? {
+        do {
+            let response = try await AIProviderRouter.shared.completeTurn(
+                messages: [
+                    .system(systemPrompt),
+                    .user(userText)
+                ],
+                tools: []
+            )
+            let content = GroqToolTransport.stripReasoningTags(from: response.content ?? "")
+            let cleanJSON = extractJSONString(from: content)
+            guard let jsonData = cleanJSON.data(using: .utf8) else {
+                return nil
+            }
+            return try JSONDecoder().decode(AIResponse.self, from: jsonData)
+        } catch {
+            print("ℹ️ Routed intent parsing unavailable: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     private func executeCompletion(
         url: URL,
         apiKey: String,
@@ -172,7 +206,7 @@ class AIService {
     }
     
     private func resolveApiKey() -> String? {
-        Self.resolveGroqApiKey()
+        SystemProviderKeychainStore.shared.resolveCredential(for: .groq)
     }
     
     /// Resolves the Groq API key from Info.plist, environment variables, or local Secrets.xcconfig.
