@@ -70,6 +70,7 @@ public final class SafetyPolicyGate: ObservableObject {
     public static let autoApproveLiveActivityToolsKey = "omni_auto_approve_live_activity_tools"
     public static let autoApproveSystemAndWindowControlsKey = "omni_auto_approve_system_window_controls"
     public static let autoApproveClipboardAndShelfKey = "omni_auto_approve_clipboard_shelf"
+    public static let autoApproveSafeFileRevealKey = "omni_auto_approve_file_reveal"
     
     @Published public var activeRequest: PendingConfirmationRequest? = nil
     @Published public private(set) var sessionWhitelist: Set<String> = []
@@ -109,6 +110,15 @@ public final class SafetyPolicyGate: ObservableObject {
         didSet {
             if isSharedInstance {
                 UserDefaults.standard.set(autoApproveClipboardAndShelf, forKey: Self.autoApproveClipboardAndShelfKey)
+            }
+        }
+    }
+    /// Allows safe non-mutating Finder reveals (`finder_organize_or_move` with action `'reveal_in_finder'`) without modal confirmation.
+    /// Organization, moves, batch renames, and folder creation remain gated unless session-whitelisted.
+    @Published public var autoApproveSafeFileReveal: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(autoApproveSafeFileReveal, forKey: Self.autoApproveSafeFileRevealKey)
             }
         }
     }
@@ -161,6 +171,20 @@ public final class SafetyPolicyGate: ObservableObject {
         return false
     }
     
+    private static func isAutoApprovableFinderReveal(
+        connectorId: String,
+        toolName: String,
+        arguments: [String: Any]
+    ) -> Bool {
+        guard connectorId == "com.omnidesk.files" && toolName == "finder_organize_or_move" else {
+            return false
+        }
+        let action = (arguments["action"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        return action == "reveal_in_finder"
+    }
+    
     private let isSharedInstance: Bool
     private var countdownTimer: Timer?
     private var requestQueue: [() -> Void] = []
@@ -169,14 +193,16 @@ public final class SafetyPolicyGate: ObservableObject {
         autoApproveCursorDictation: Bool? = nil,
         autoApproveLiveActivityTools: Bool? = nil,
         autoApproveSystemAndWindowControls: Bool? = nil,
-        autoApproveClipboardAndShelf: Bool? = nil
+        autoApproveClipboardAndShelf: Bool? = nil,
+        autoApproveSafeFileReveal: Bool? = nil
     ) {
         self.init(
             isShared: false,
             autoApproveCursorDictation: autoApproveCursorDictation,
             autoApproveLiveActivityTools: autoApproveLiveActivityTools,
             autoApproveSystemAndWindowControls: autoApproveSystemAndWindowControls,
-            autoApproveClipboardAndShelf: autoApproveClipboardAndShelf
+            autoApproveClipboardAndShelf: autoApproveClipboardAndShelf,
+            autoApproveSafeFileReveal: autoApproveSafeFileReveal
         )
     }
     
@@ -185,7 +211,8 @@ public final class SafetyPolicyGate: ObservableObject {
         autoApproveCursorDictation: Bool? = nil,
         autoApproveLiveActivityTools: Bool? = nil,
         autoApproveSystemAndWindowControls: Bool? = nil,
-        autoApproveClipboardAndShelf: Bool? = nil
+        autoApproveClipboardAndShelf: Bool? = nil,
+        autoApproveSafeFileReveal: Bool? = nil
     ) {
         self.isSharedInstance = isShared
         if let autoApproveCursorDictation {
@@ -219,6 +246,14 @@ public final class SafetyPolicyGate: ObservableObject {
         } else {
             self.autoApproveClipboardAndShelf = true
         }
+        
+        if let autoApproveSafeFileReveal {
+            self.autoApproveSafeFileReveal = autoApproveSafeFileReveal
+        } else if let persisted = UserDefaults.standard.object(forKey: Self.autoApproveSafeFileRevealKey) as? Bool {
+            self.autoApproveSafeFileReveal = persisted
+        } else {
+            self.autoApproveSafeFileReveal = true
+        }
     }
     
     /// Evaluates action risk and returns both approval status and any user-edited arguments.
@@ -247,6 +282,13 @@ public final class SafetyPolicyGate: ObservableObject {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveClipboardAndShelf && Self.isAutoApprovableClipboardOrShelfAction(
+                connectorId: connector.id,
+                toolName: tool.name,
+                arguments: arguments
+            ) {
+                return ApprovalDecisionResult(status: .autoApproved)
+            }
+            if autoApproveSafeFileReveal && Self.isAutoApprovableFinderReveal(
                 connectorId: connector.id,
                 toolName: tool.name,
                 arguments: arguments
@@ -611,8 +653,144 @@ public final class SafetyPolicyGate: ObservableObject {
                 return "Manage Notch Drop Shelf: \(action)."
             }
             
+        case "shortcuts_list":
+            let folder = (arguments["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let folder, !folder.isEmpty {
+                return "List Apple Shortcuts in folder '\(folder)'."
+            }
+            let query = (arguments["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let query, !query.isEmpty {
+                return "Search installed Apple Shortcuts matching '\(query)'."
+            }
+            return "List installed Apple Shortcuts."
+            
+        case "shortcuts_run":
+            let action = (arguments["action"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? "run"
+            let rawName = (arguments["shortcut_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (rawName?.isEmpty == false ? rawName : nil) ?? "Shortcut"
+            if action == "view" {
+                return "Open Apple Shortcut '\(name)' in the Shortcuts app."
+            }
+            let hasInputText = (arguments["input_text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            let inputPaths = extractPathStrings(from: arguments["input_paths"])
+            let fileNames = inputPaths.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).lastPathComponent }
+            if !fileNames.isEmpty {
+                let preview = fileNames.prefix(3).joined(separator: ", ")
+                let extra = fileNames.count > 3 ? " (+\(fileNames.count - 3) more)" : ""
+                if hasInputText {
+                    return "Run Apple Shortcut '\(name)' with text input and \(fileNames.count) file(s): \(preview)\(extra)."
+                }
+                return "Run Apple Shortcut '\(name)' with \(fileNames.count) file(s): \(preview)\(extra)."
+            }
+            if hasInputText {
+                return "Run Apple Shortcut '\(name)' with text input."
+            }
+            return "Run Apple Shortcut '\(name)'."
+            
+        case "finder_search_and_inspect":
+            let mode = (arguments["mode"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? "inspect"
+            let rawDir = (arguments["directory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let dir = (rawDir?.isEmpty == false ? rawDir : nil) ?? "downloads"
+            switch mode {
+            case "search":
+                let query = (arguments["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let query, !query.isEmpty {
+                    return "Search files in '\(dir)' matching '\(query)'."
+                }
+                return "Search files in '\(dir)'."
+            case "list_directory":
+                return "List files in '\(dir)'."
+            case "largest_files":
+                return "Find largest files in '\(dir)'."
+            case "stale_files":
+                return "Find stale files in '\(dir)'."
+            case "disk_usage":
+                return "Analyze disk usage in '\(dir)'."
+            case "preview_organize":
+                let strategy = (arguments["strategy"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "by_type"
+                return "Preview organizing '\(dir)' using '\(strategy)' strategy."
+            default:
+                return "Inspect files in '\(dir)'."
+            }
+            
+        case "finder_organize_or_move":
+            let action = (arguments["action"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            let rawDir = (arguments["directory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let dir = (rawDir?.isEmpty == false ? rawDir : nil) ?? "downloads"
+            switch action {
+            case "organize_directory":
+                let rawStrategy = (arguments["strategy"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let strategy = (rawStrategy?.isEmpty == false ? rawStrategy : nil) ?? "by_type"
+                let maxMoves = (arguments["max_moves"] as? Int)
+                    ?? (arguments["max_moves"] as? Double).map { Int($0.rounded()) }
+                    ?? 50
+                let clampedMoves = max(1, min(50, maxMoves))
+                return "Organize files in '\(dir)' using '\(strategy)' strategy (up to \(clampedMoves) move(s))."
+            case "move_files":
+                let count = (arguments["paths"] as? [Any])?.count
+                    ?? ((arguments["paths"] as? String)?.isEmpty == false ? 1 : 0)
+                let dest = (arguments["destination_directory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "destination folder"
+                return "Move \(count) item(s) to '\(dest)'."
+            case "batch_rename":
+                let count = (arguments["paths"] as? [Any])?.count
+                    ?? ((arguments["paths"] as? String)?.isEmpty == false ? 1 : 0)
+                return "Batch rename \(count) item(s) in Finder."
+            case "create_folder":
+                let folderName = (arguments["folder_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "New Folder"
+                return "Create folder '\(folderName)' inside '\(dir)'."
+            case "reveal_in_finder":
+                let count = (arguments["paths"] as? [Any])?.count
+                    ?? ((arguments["paths"] as? String)?.isEmpty == false ? 1 : 0)
+                return "Reveal \(count) item(s) in Finder."
+            default:
+                return "Execute Finder file action: \(action)."
+            }
+            
+        case "finder_trash_files":
+            let cleaned = extractPathStrings(from: arguments["paths"])
+            if cleaned.count == 1, let onlyPath = cleaned.first {
+                let info = FinderFileService.inspectSymlinkForDisplay(rawPath: onlyPath)
+                if info.isSymlink, let targetPath = info.targetPath, !targetPath.isEmpty {
+                    return "Move symlink '\(info.displayName)' (pointing to '\(targetPath)') to Finder Trash (reversible)."
+                }
+                return "Move '\(info.displayName)' to Finder Trash (reversible)."
+            }
+            let symlinkDescriptions: [String] = cleaned.compactMap { raw in
+                let info = FinderFileService.inspectSymlinkForDisplay(rawPath: raw)
+                guard info.isSymlink, let targetPath = info.targetPath, !targetPath.isEmpty else {
+                    return nil
+                }
+                return "'\(info.displayName)' → '\(targetPath)'"
+            }
+            if !symlinkDescriptions.isEmpty {
+                let preview = symlinkDescriptions.prefix(2).joined(separator: ", ")
+                let extra = symlinkDescriptions.count > 2 ? " (+\(symlinkDescriptions.count - 2) more)" : ""
+                return "Move \(cleaned.count) item(s) to Finder Trash (reversible; includes symlink(s): \(preview)\(extra))."
+            }
+            return "Move \(cleaned.count) item(s) to Finder Trash (reversible)."
+            
         default:
             return "Execute \(tool.name): \(tool.description)"
         }
+    }
+    
+    private static func extractPathStrings(from raw: Any?) -> [String] {
+        if let strPaths = raw as? [String] {
+            return strPaths.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        if let anyPaths = raw as? [Any] {
+            return anyPaths.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        if let single = raw as? String {
+            let trimmed = single.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : [trimmed]
+        }
+        return []
     }
 }

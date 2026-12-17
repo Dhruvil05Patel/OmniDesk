@@ -37,6 +37,9 @@ public final class MainViewModel: ObservableObject {
     private static let showCollapsedNotchWingsDefaultsKey = "omni_show_notch_wings"
     private static let calendarLeadMinutesDefaultsKey = "omni_calendar_lead_minutes"
     public nonisolated static let windowTilingGapDefaultsKey = "omni_window_tiling_gap"
+    public nonisolated static let shortcutExecutionTimeoutSecondsDefaultsKey = "omni_shortcut_execution_timeout_seconds"
+    public nonisolated static let finderIncludeHiddenFilesDefaultsKey = "omni_finder_include_hidden_files"
+    public nonisolated static let shortcutTimeoutPresets: [Int] = [15, 25, 45, 60]
     private let isSharedInstance: Bool
     
     @Published var tasks: [TodoTask] = [] {
@@ -174,6 +177,33 @@ public final class MainViewModel: ObservableObject {
             }
             if isSharedInstance {
                 UserDefaults.standard.set(windowTilingGap, forKey: Self.windowTilingGapDefaultsKey)
+            }
+        }
+    }
+    @Published public var shortcutExecutionTimeoutSeconds: Int {
+        didSet {
+            let clamped = min(max(shortcutExecutionTimeoutSeconds, 5), 60)
+            if shortcutExecutionTimeoutSeconds != clamped {
+                shortcutExecutionTimeoutSeconds = clamped
+                return
+            }
+            if isSharedInstance {
+                UserDefaults.standard.set(clamped, forKey: Self.shortcutExecutionTimeoutSecondsDefaultsKey)
+            }
+        }
+    }
+    @Published public var finderIncludeHiddenFiles: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(finderIncludeHiddenFiles, forKey: Self.finderIncludeHiddenFilesDefaultsKey)
+            }
+        }
+    }
+    @Published public private(set) var finderCustomFolderPaths: [String] = []
+    @Published public var autoApproveSafeFileReveal: Bool {
+        didSet {
+            if activePolicyGate.autoApproveSafeFileReveal != autoApproveSafeFileReveal {
+                activePolicyGate.autoApproveSafeFileReveal = autoApproveSafeFileReveal
             }
         }
     }
@@ -386,6 +416,7 @@ public final class MainViewModel: ObservableObject {
         self.autoApproveLiveActivityTools = resolvedGate.autoApproveLiveActivityTools
         self.autoApproveSystemAndWindowControls = resolvedGate.autoApproveSystemAndWindowControls
         self.autoApproveClipboardAndShelf = resolvedGate.autoApproveClipboardAndShelf
+        self.autoApproveSafeFileReveal = resolvedGate.autoApproveSafeFileReveal
         self.enableClipboardHistory = self.clipboardHistoryManager.isEnabled
         self.persistEncryptedClipboardHistory = self.clipboardHistoryManager.persistEncryptedHistory
         self.clipboardMaxItems = self.clipboardHistoryManager.maxItems
@@ -409,6 +440,22 @@ public final class MainViewModel: ObservableObject {
         } else {
             self.windowTilingGap = 8
         }
+        
+        if let storedTimeout = UserDefaults.standard.object(forKey: Self.shortcutExecutionTimeoutSecondsDefaultsKey) as? Int {
+            self.shortcutExecutionTimeoutSeconds = min(max(storedTimeout, 5), 60)
+        } else if let storedTimeoutDouble = UserDefaults.standard.object(forKey: Self.shortcutExecutionTimeoutSecondsDefaultsKey) as? Double {
+            self.shortcutExecutionTimeoutSeconds = min(max(Int(storedTimeoutDouble.rounded()), 5), 60)
+        } else {
+            self.shortcutExecutionTimeoutSeconds = 25
+        }
+        
+        if UserDefaults.standard.object(forKey: Self.finderIncludeHiddenFilesDefaultsKey) == nil {
+            self.finderIncludeHiddenFiles = false
+        } else {
+            self.finderIncludeHiddenFiles = UserDefaults.standard.bool(forKey: Self.finderIncludeHiddenFilesDefaultsKey)
+        }
+        
+        self.finderCustomFolderPaths = isShared ? FinderFileService.listCustomFolderPaths() : []
         
         if UserDefaults.standard.object(forKey: Self.enableLiveActivitiesDefaultsKey) == nil {
             self.enableNotchLiveActivities = true
@@ -464,6 +511,14 @@ public final class MainViewModel: ObservableObject {
             .sink { [weak self] newValue in
                 guard let self, self.autoApproveClipboardAndShelf != newValue else { return }
                 self.autoApproveClipboardAndShelf = newValue
+            }
+            .store(in: &cancellables)
+        
+        resolvedGate.$autoApproveSafeFileReveal
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newValue in
+                guard let self, self.autoApproveSafeFileReveal != newValue else { return }
+                self.autoApproveSafeFileReveal = newValue
             }
             .store(in: &cancellables)
         
@@ -994,6 +1049,251 @@ public final class MainViewModel: ObservableObject {
                 self.showTemporaryStatus(.error(error.localizedDescription))
             }
         }
+    }
+    
+    // MARK: - F7 Shortcuts & Finder Automation Settings Helpers
+    
+    /// Opens an `NSOpenPanel` directory picker to grant Finder automation access to an additional folder via Security-Scoped Bookmark.
+    public func addFinderCustomFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Allow Folder for Finder Automation"
+        panel.message = "Select a folder that OmniDesk may search, inspect, and organize."
+        panel.prompt = "Allow Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        
+        let applySelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK, let selectedURL = panel.url else { return }
+            _ = self?.addFinderCustomFolder(url: selectedURL)
+        }
+        
+        if let hostWindow = NSApp.keyWindow ?? SettingsWindowController.shared.window {
+            panel.beginSheetModal(for: hostWindow, completionHandler: applySelection)
+        } else {
+            panel.begin(completionHandler: applySelection)
+        }
+    }
+    
+    /// Validates and adds a custom folder URL to the Finder automation allowlist.
+    @discardableResult
+    public func addFinderCustomFolder(url: URL) -> Bool {
+        do {
+            let canonical = try FinderFileService.canonicalizeURL(url)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: canonical.path, isDirectory: &isDir), isDir.boolValue else {
+                showTemporaryStatus(.error("'\(url.lastPathComponent)' is not a valid directory."))
+                return false
+            }
+            guard !FinderFileService.isForbiddenSystemPath(canonical)
+                    && !FinderFileService.isAppBundle(canonical)
+                    && !FinderFileService.isInsideAppBundle(canonical) else {
+                showTemporaryStatus(.error("Protected system or application folders cannot be added."))
+                return false
+            }
+            
+            if isSharedInstance {
+                finderCustomFolderPaths = try FinderFileService.saveCustomFolderBookmark(for: canonical)
+            } else if !finderCustomFolderPaths.contains(canonical.path) {
+                finderCustomFolderPaths.append(canonical.path)
+            }
+            showTemporaryStatus(.actionSuccess("Added '\(canonical.lastPathComponent)' to Finder folders."))
+            return true
+        } catch {
+            showTemporaryStatus(.error(error.localizedDescription))
+            return false
+        }
+    }
+    
+    /// Removes a previously added custom folder from the Finder automation allowlist.
+    public func removeFinderCustomFolder(path: String) {
+        if isSharedInstance {
+            finderCustomFolderPaths = FinderFileService.removeCustomFolderBookmark(matchingPath: path)
+        } else {
+            finderCustomFolderPaths.removeAll { $0 == path }
+        }
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        showTemporaryStatus(.actionSuccess("Removed '\(name)' from custom Finder folders."))
+    }
+    
+    /// Opens macOS System Settings → Privacy & Security → Files and Folders.
+    public func openFilesAndFoldersPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"),
+           NSWorkspace.shared.open(url) {
+            return
+        }
+        if let fallbackURL = URL(string: "x-apple.systempreferences:com.apple.preference.security") {
+            _ = NSWorkspace.shared.open(fallbackURL)
+        }
+    }
+    
+    /// Triggers a dry-run Downloads organization preview and surfaces the summary inside the Dynamic Island.
+    public func runDownloadsCleanupPreviewInIsland() {
+        Task {
+            await executeDownloadsCleanupPreviewInIsland()
+        }
+    }
+    
+    /// Async helper executing a dry-run Downloads organization preview inside the Dynamic Island.
+    public func executeDownloadsCleanupPreviewInIsland() async {
+        guard status != .processing,
+              activePolicyGate.activeRequest == nil,
+              SafetyPolicyGate.shared.activeRequest == nil else {
+            return
+        }
+        _orchestrator?.resetSession()
+        hasActiveConversation = false
+        resolvedPanelController?.openIslandTab(.assistant, pinned: true)
+        status = .processing
+        
+        let handler = resolvedActionHandler
+        let args: [String: Any] = [
+            "mode": "preview_organize",
+            "directory": "downloads",
+            "strategy": FinderOrganizationStrategy.byType.rawValue,
+            "include_hidden": finderIncludeHiddenFiles,
+            "limit": 25
+        ]
+        
+        let start = CFAbsoluteTimeGetCurrent()
+        do {
+            let outcome = try await handler.dispatchToolWithOutcome(
+                named: "finder_search_and_inspect",
+                arguments: args
+            )
+            let durationMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            let summary = Self.formatDownloadsPreviewReply(from: outcome.result)
+            
+            latestToolTrace = [
+                AgentToolTraceStep(
+                    toolName: "finder_search_and_inspect",
+                    connectorId: outcome.connectorId,
+                    riskLevel: outcome.riskLevel,
+                    success: outcome.result.success,
+                    summary: outcome.result.message ?? summary,
+                    durationMs: durationMs
+                )
+            ]
+            latestAssistantReply = summary
+            if outcome.result.success {
+                showTemporaryStatus(.actionSuccess("Downloads cleanup preview ready."))
+            } else {
+                showTemporaryStatus(.error(outcome.result.error ?? "Downloads preview failed."))
+            }
+        } catch {
+            let durationMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            let msg = error.localizedDescription
+            latestToolTrace = [
+                AgentToolTraceStep(
+                    toolName: "finder_search_and_inspect",
+                    connectorId: FinderFileConnector.connectorId,
+                    riskLevel: .safeReadOnly,
+                    success: false,
+                    summary: msg,
+                    durationMs: durationMs
+                )
+            ]
+            latestAssistantReply = msg
+            showTemporaryStatus(.error(msg))
+        }
+    }
+    
+    /// Lists installed Apple Shortcuts and surfaces them inside the Dynamic Island.
+    public func runListShortcutsInIsland() {
+        Task {
+            await executeListShortcutsInIsland()
+        }
+    }
+    
+    /// Async helper listing installed Apple Shortcuts inside the Dynamic Island.
+    public func executeListShortcutsInIsland() async {
+        guard status != .processing,
+              activePolicyGate.activeRequest == nil,
+              SafetyPolicyGate.shared.activeRequest == nil else {
+            return
+        }
+        _orchestrator?.resetSession()
+        hasActiveConversation = false
+        resolvedPanelController?.openIslandTab(.assistant, pinned: true)
+        status = .processing
+        
+        let handler = resolvedActionHandler
+        let args: [String: Any] = ["include_folders": true]
+        
+        let start = CFAbsoluteTimeGetCurrent()
+        do {
+            let outcome = try await handler.dispatchToolWithOutcome(
+                named: "shortcuts_list",
+                arguments: args
+            )
+            let durationMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            let summary = Self.formatShortcutsListReply(from: outcome.result)
+            
+            latestToolTrace = [
+                AgentToolTraceStep(
+                    toolName: "shortcuts_list",
+                    connectorId: outcome.connectorId,
+                    riskLevel: outcome.riskLevel,
+                    success: outcome.result.success,
+                    summary: outcome.result.message ?? summary,
+                    durationMs: durationMs
+                )
+            ]
+            latestAssistantReply = summary
+            if outcome.result.success {
+                showTemporaryStatus(.actionSuccess("Loaded installed Apple Shortcuts."))
+            } else {
+                showTemporaryStatus(.error(outcome.result.error ?? "Failed to list Apple Shortcuts."))
+            }
+        } catch {
+            let durationMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            let msg = error.localizedDescription
+            latestToolTrace = [
+                AgentToolTraceStep(
+                    toolName: "shortcuts_list",
+                    connectorId: ShortcutsConnector.connectorId,
+                    riskLevel: .safeReadOnly,
+                    success: false,
+                    summary: msg,
+                    durationMs: durationMs
+                )
+            ]
+            latestAssistantReply = msg
+            showTemporaryStatus(.error(msg))
+        }
+    }
+    
+    private static func formatDownloadsPreviewReply(from result: ToolResult) -> String {
+        guard case .array(let moves)? = result.data?["planned_moves"], !moves.isEmpty else {
+            return result.message ?? "Downloads has no unorganized top-level files."
+        }
+        let sampleLines: [String] = moves.prefix(5).compactMap { entry in
+            guard case .dictionary(let dict) = entry,
+                  case .string(let src)? = dict["source_path"],
+                  case .string(let cat)? = dict["category"] else {
+                return nil
+            }
+            let fileName = URL(fileURLWithPath: src).lastPathComponent
+            return "• \(fileName) → \(cat)/"
+        }
+        let moreSuffix = moves.count > 5 ? "\n...and \(moves.count - 5) more file(s)." : ""
+        return "Downloads dry-run preview (\(moves.count) file(s)):\n" + sampleLines.joined(separator: "\n") + moreSuffix
+    }
+    
+    private static func formatShortcutsListReply(from result: ToolResult) -> String {
+        guard case .array(let shortcuts)? = result.data?["shortcuts"], !shortcuts.isEmpty else {
+            return result.message ?? "No Apple Shortcuts found."
+        }
+        let names: [String] = shortcuts.prefix(10).compactMap { entry in
+            guard case .dictionary(let dict) = entry,
+                  case .string(let name)? = dict["name"] else {
+                return nil
+            }
+            return "• \(name)"
+        }
+        let moreSuffix = shortcuts.count > 10 ? "\n...and \(shortcuts.count - 10) more shortcut(s)." : ""
+        return "Apple Shortcuts (\(shortcuts.count)):\n" + names.joined(separator: "\n") + moreSuffix
     }
     
     /// Clears multi-turn agent conversation context and resets displayed reply/trace state.
