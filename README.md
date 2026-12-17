@@ -78,7 +78,7 @@
 
 11. **Adaptive Theming, WCAG 2.2 AA Accessibility & System Utilities**:
    - [`DesignTokens.swift`](Utilities/DesignTokens.swift): `AppTheme` (`System`, `Dark`, `Light`), adaptive Light/Dark WCAG 2.2 AA semantic tokens (`omniAccent`, `omniEmerald`, `omniAmber`, `omniRed`, `omniTextMuted`, `omniDestructiveFill`), `DynamicIslandPalette`, `VisualEffectBlur`, `OmniTactileButtonStyle` (hover, spring scale, keyboard focus ring), `accessibilityReduceTransparency` / `accessibilityReduceMotion` / high-contrast support, and `ThemeManager.targetNSAppearance` sync.
-   - [`GlobalHotKeyManager.swift`](Utilities/GlobalHotKeyManager.swift) (`⌥Space`, `⌘⌥O`, `⌥⇧M`, `⌥⇧D`, `⌥⇧R`) & [`LoginItemManager.swift`](Utilities/LoginItemManager.swift).
+   - [`GlobalHotKeyManager.swift`](Utilities/GlobalHotKeyManager.swift) (`⌥Space`, `⌘⌥O`, `⌥⇧M`, `⌥⇧D`, `⌥⇧R`, `⌥⇧V`) & [`LoginItemManager.swift`](Utilities/LoginItemManager.swift).
 
 ---
 
@@ -130,7 +130,7 @@ flowchart TD
 ### 1. Application Entry, Controllers & State Management
 | File | Status | Description |
 | :--- | :---: | :--- |
-| [`App/OmniDeskApp.swift`](App/OmniDeskApp.swift) | **Active** | App entrypoint (`@main`), menu bar/island/hotkeys (`⌥Space`, `⌘⌥O`, `⌥⇧M`, `⌥⇧D`, `⌥⇧R`) startup, and termination cleanup. |
+| [`App/OmniDeskApp.swift`](App/OmniDeskApp.swift) | **Active** | App entrypoint (`@main`), menu bar/island/hotkeys (`⌥Space`, `⌘⌥O`, `⌥⇧M`, `⌥⇧D`, `⌥⇧R`, `⌥⇧V`) startup, and termination cleanup. |
 | [`Controllers/DynamicIslandPanelController.swift`](Controllers/DynamicIslandPanelController.swift) | **Active** | Flush notch `NSPanel` controller (`183×32pt` on M3 notch; GPU single-step resize + deferred `0.30s`/`0.28s` finalize; symmetrical Live Activity wings; fullscreen Space auto-hide; throttled hover tracking). |
 | [`Controllers/MenuBarExtraController.swift`](Controllers/MenuBarExtraController.swift) | **Active** | macOS menu bar item, wake-word display, and session whitelist reset. |
 | [`OmniDesk/Controllers/DashboardWindowController.swift`](OmniDesk/Controllers/DashboardWindowController.swift) | **Active** | Standalone Dashboard window controller synced with `ThemeManager.targetNSAppearance`. |
@@ -235,7 +235,7 @@ flowchart TD
 | [`Services/MCP/MCPBridge.swift`](Services/MCP/MCPBridge.swift) | **Active** | Native Swift MCP JSON-RPC 2.0 server bridge with edited-argument policy support. |
 | [`Services/Safety/SafetyPolicyGate.swift`](Services/Safety/SafetyPolicyGate.swift) | **Active** | Continuation-based confirmation gate supporting `autoApproveCursorDictation`, `autoApproveLiveActivityTools`, `autoApproveSystemAndWindowControls`, `autoApproveClipboardAndShelf`, and `autoApproveSafeFileReveal` while gating `paste_item`, `delete_item`, `shelf clear`, `organize/move/rename`, `shortcuts_run`, and `finder_trash_files`, plus edited arguments (`evaluatePolicyWithDecision`). |
 | [`Services/Safety/AuditLogger.swift`](Services/Safety/AuditLogger.swift) | **Active** | Append-only SHA-256 hashed action audit logging (`~/Library/Logs/OmniDesk/audit.jsonl`). |
-| [`Utilities/GlobalHotKeyManager.swift`](Utilities/GlobalHotKeyManager.swift) | **Active** | Carbon hotkeys (`⌥Space`, `⌘⌥O`, `⌥⇧M`, `⌥⇧D`, `⌥⇧R`). |
+| [`Utilities/GlobalHotKeyManager.swift`](Utilities/GlobalHotKeyManager.swift) | **Active** | Carbon hotkeys (`⌥Space`, `⌘⌥O`, `⌥⇧M`, `⌥⇧D`, `⌥⇧R`, `⌥⇧V`). |
 | [`Utilities/LoginItemManager.swift`](Utilities/LoginItemManager.swift) | **Active** | Launch-at-login management. |
 | [`Services/GmailService.swift`](Services/GmailService.swift) | **Active** | Native Google OAuth 2.0 PKCE (`SystemGmailAuthSessionProvider` with strong `ASWebAuthenticationSession` retention + `SystemGmailLoopbackAuthProvider`), Gmail REST v1 search/read/draft/send, RFC 2822 base64url encoder, `<untrusted_content>` escaping, and `@MainActor GmailAccountCoordinator`. |
 | [`Utilities/Permissions.swift`](Utilities/Permissions.swift) | **Active** | Unified macOS TCC Permissions Hub across `9` domains (`PermissionDomain`, non-prompting `SystemTCCProber` + `AEDeterminePermissionToAutomateTarget`, verified `x-apple.systempreferences:` deep links, and `@MainActor PermissionsManager`). |
@@ -261,6 +261,7 @@ flowchart TD
 | [`OmniDeskUITests/OmniDeskUITestsLaunchTests.swift`](OmniDeskUITests/OmniDeskUITestsLaunchTests.swift) | **Active** | UI launch verification tests. |
 
 ### 7. Antigravity Agents, Skills, Plans & Configuration
+- **Developer & Agent Manual**: [`AGENTS.md`](AGENTS.md) — Complete `F0`–`F9` coding agent reference (Xcode actor/import flags, serialized test baseline, 16-connector map, security invariants, team workflow, and Git rules).
 - **Multi-Agent Team**: [`.agents/agents/`](.agents/agents/) (`orchestrator`, `planner`, `ui`, `logic-backend`, `testing`, grounded anti-hallucination `critics`, and `github*` workflow agents).
 - **Skills**: [`.agents/skills/`](.agents/skills/) (`audio-stability-debugging`, `cloud-ai-providers-and-claude-cli`, `compact`, `eventkit-calendar`, `groq-tool-orchestration`, `local-ai-ollama-whisperkit`, `local-stt-whisperkit`, `local-tts-engine`, `macos-accessibility-automation`, `macos-applescript-bridge`, `macos-clipboard-history`, `macos-drag-drop-shelf`, `macos-finder-automation`, `macos-media-now-playing`, `macos-meeting-audio-notes`, `macos-notch-fullscreen`, `macos-screen-ocr-vision`, `macos-security-tcc`, `macos-shortcuts-cli`, `macos-system-controls`, `macos-tcc-hub-and-gmail-oauth`, `macos-text-injection`, `macos-window-tiling`, `security-scoped-bookmarks`, `swift-mcp-engine`, `voice-task-pipeline`, `wake-word-detection`).
 - **Plans**: [`.agents/plan/`](.agents/plan/) (including `F1_AGENT_ORCHESTRATOR_PLAN.md`, `F2_SCREEN_CONTEXT_PLAN.md`, `F3_DICTATION_AND_HUMAN_TTS_PLAN.md`, `F4_NOTCH_LIVE_ACTIVITIES_PLAN.md`, `F5_SYSTEM_CONTROLS_AND_WINDOW_TILING_PLAN.md`, `F6_CLIPBOARD_HISTORY_NOTCH_SHELF_PLAN.md`, `F7_SHORTCUTS_FINDER_AUTOMATION_PLAN.md`, `F8_LOCAL_AI_AND_PROVIDER_HUB_PLAN.md`, `F9_MEETING_NOTES_PERMISSIONS_GMAIL_PLAN.md`, and `UI_POLISH_CRITICS_AND_BUGFIX_PLAN.md`).
