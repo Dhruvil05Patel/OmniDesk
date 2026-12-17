@@ -86,6 +86,26 @@ public final class ActionHandler: @unchecked Sendable {
         
         let shelf = NotchShelfConnector()
         register(connector: shelf)
+        
+        let shortcuts = ShortcutsConnector(
+            defaultTimeoutProvider: {
+                if let stored = UserDefaults.standard.object(forKey: MainViewModel.shortcutExecutionTimeoutSecondsDefaultsKey) as? Double {
+                    return min(max(stored, 5), 60)
+                }
+                if let storedInt = UserDefaults.standard.object(forKey: MainViewModel.shortcutExecutionTimeoutSecondsDefaultsKey) as? Int {
+                    return min(max(Double(storedInt), 5), 60)
+                }
+                return 25
+            }
+        )
+        register(connector: shortcuts)
+        
+        let finderFiles = FinderFileConnector(
+            includeHiddenProvider: {
+                UserDefaults.standard.bool(forKey: MainViewModel.finderIncludeHiddenFilesDefaultsKey)
+            }
+        )
+        register(connector: finderFiles)
     }
     
     public func register(connector: any Connector) {
@@ -199,6 +219,16 @@ public final class ActionHandler: @unchecked Sendable {
         ("com.omnidesk.shelf", [
             "shelf", "notch shelf", "drop shelf", "staged file", "staged files",
             "dragged file", "file shelf", "stage file", "reveal in finder", "clear shelf"
+        ]),
+        ("com.omnidesk.shortcuts", [
+            "shortcut", "shortcuts", "run shortcut", "list shortcuts", "my shortcuts",
+            "apple shortcut", "workflow", "automation", "macro"
+        ]),
+        ("com.omnidesk.files", [
+            "downloads", "desktop", "documents", "finder", "folder", "folders",
+            "organize", "clean up downloads", "tidy", "largest file", "old files",
+            "stale files", "disk usage", "rename", "move file", "trash", "spotlight",
+            "mdfind", "pdf", "screenshots"
         ])
     ]
     
@@ -215,7 +245,9 @@ public final class ActionHandler: @unchecked Sendable {
         ("system_", "com.omnidesk.system"),
         ("window_", "com.omnidesk.windows"),
         ("clipboard_", "com.omnidesk.clipboard"),
-        ("shelf_", "com.omnidesk.shelf")
+        ("shelf_", "com.omnidesk.shelf"),
+        ("shortcuts_", "com.omnidesk.shortcuts"),
+        ("finder_", "com.omnidesk.files")
     ]
     
     /// Selects relevant built-in connectors (plus any custom/test connectors) using prompt and recent session signals.
@@ -258,6 +290,12 @@ public final class ActionHandler: @unchecked Sendable {
         if corpus.contains("focus"),
            corpus.range(of: #"\b\d+\s?(?:m|min|mins|minute|minutes|sec|secs|second|seconds)\b"#, options: .regularExpression) != nil {
             selected.insert("com.omnidesk.live_activities")
+            matchedDomain = true
+        }
+        
+        // Match standalone "file" / "files" cleanly without false-matching words like "profile"
+        if corpus.range(of: #"\bfiles?\b"#, options: .regularExpression) != nil {
+            selected.insert("com.omnidesk.files")
             matchedDomain = true
         }
         

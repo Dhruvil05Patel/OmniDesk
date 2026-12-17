@@ -2572,6 +2572,10 @@ extension AgentToolTraceStep {
             return "Clipboard"
         } else if toolName.hasPrefix("shelf_") {
             return "Shelf"
+        } else if toolName.hasPrefix("shortcuts_") {
+            return "Shortcuts"
+        } else if toolName.hasPrefix("finder_") {
+            return "Files"
         }
         let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
         return prefix.isEmpty ? "Tool" : prefix.capitalized

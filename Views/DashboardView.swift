@@ -1162,6 +1162,9 @@ struct SettingsView: View {
                 // Smart Clipboard & Notch File Shelf Section
                 clipboardAndShelfSection
                 
+                // Shortcuts & File Automation Section
+                shortcutsAndFilesSection
+                
                 // Appearance Section
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
@@ -2292,6 +2295,429 @@ struct SettingsView: View {
             }
         }
         return bundleID
+    }
+    
+    private var shortcutsAndFilesSection: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        let totalAllowlistedFolders = 3 + viewModel.finderCustomFolderPaths.count
+        
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                    .accessibilityHidden(true)
+                
+                Text("SHORTCUTS & FILE AUTOMATION")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+                
+                Spacer(minLength: 6)
+                
+                Text("\(totalAllowlistedFolders) folders")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(Color.omniTextSecondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Color.omniPillBackground)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
+                    )
+                    .accessibilityLabel("\(totalAllowlistedFolders) allowlisted Finder folders")
+            }
+            
+            defaultProtectedFoldersSection
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            customAllowedFoldersSection
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            shortcutTimeoutSelector
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            Toggle(isOn: $viewModel.finderIncludeHiddenFiles) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Include Hidden Dotfiles")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Includes files starting with '.' during Spotlight searches, directory inspections, and cleanup previews")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Include Hidden Dotfiles")
+            .accessibilityValue(viewModel.finderIncludeHiddenFiles ? "Enabled" : "Disabled")
+            .accessibilityHint("Controls whether hidden dotfiles are included in Finder searches, inspections, and organization previews")
+            
+            Toggle(isOn: $viewModel.autoApproveSafeFileReveal) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Auto-Approve Reveal in Finder")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Reveals matched files in Finder immediately; organizing, moves, renames, Trash, and running Shortcuts always require confirmation")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            .accessibilityLabel("Auto-Approve Reveal in Finder")
+            .accessibilityValue(viewModel.autoApproveSafeFileReveal ? "Enabled" : "Disabled")
+            .accessibilityHint("Skips confirmation for revealing items in Finder while always requiring confirmation for organizing, moves, renames, Trash, and running Shortcuts")
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    listShortcutsCapsuleButton
+                    previewDownloadsCleanupCapsuleButton
+                    Spacer(minLength: 0)
+                }
+                
+                VStack(alignment: .leading, spacing: 6) {
+                    listShortcutsCapsuleButton
+                    previewDownloadsCleanupCapsuleButton
+                }
+            }
+            .padding(.top, 2)
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+    
+    private var defaultProtectedFoldersSection: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        let defaultFolders = ["Downloads", "Desktop", "Documents"]
+        
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Default Protected Folders")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Standard user folders allowlisted for Finder search and governed by macOS Files & Folders privacy")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                
+                Spacer(minLength: 8)
+                
+                Button(action: {
+                    viewModel.openFilesAndFoldersPrivacySettings()
+                }) {
+                    HStack(spacing: 3) {
+                        Text("Privacy Settings")
+                            .font(.system(size: 10, weight: .medium))
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "arrow.up.forward.square")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundColor(Color.omniTextPrimary)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 26)
+                    .background(Color.omniPillBackground)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help("Open macOS Privacy & Security Files and Folders settings")
+                .accessibilityLabel("Files and Folders Privacy Settings")
+                .accessibilityHint("Opens macOS System Settings Privacy and Security Files and Folders pane")
+            }
+            
+            SettingsChipFlowLayout(spacing: 6) {
+                ForEach(defaultFolders, id: \.self) { folderName in
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundColor(Color.omniAccent)
+                            .accessibilityHidden(true)
+                        Text(folderName)
+                            .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundColor(Color.omniTextPrimary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.omniPillBackground)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
+                    )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Default protected folder: \(folderName)")
+                    .accessibilityValue("Allowlisted; governed by macOS Files and Folders privacy")
+                }
+            }
+        }
+    }
+    
+    private var customAllowedFoldersSection: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Custom Allowed Folders")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Grant persistent Security-Scoped Bookmark access to extra folders")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(Color.omniTextMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                
+                Spacer(minLength: 8)
+                
+                Button(action: {
+                    viewModel.addFinderCustomFolder()
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .accessibilityHidden(true)
+                        Text("Add Folder…")
+                            .font(.system(size: 10, weight: .semibold))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundColor(Color.omniAccent)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 26)
+                    .background(Color.omniAccent.opacity(0.10))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.45), lineWidth: strokeWidth)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(OmniTactileButtonStyle())
+                .help("Choose an additional folder to allow for Finder search and organization")
+                .accessibilityLabel("Add custom allowed folder")
+                .accessibilityHint("Opens a directory picker to grant Finder automation access to another folder")
+            }
+            
+            if viewModel.finderCustomFolderPaths.isEmpty {
+                Text("No custom folders added — file automation stays scoped to Downloads, Desktop, and Documents.")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniTextMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                SettingsChipFlowLayout(spacing: 6) {
+                    ForEach(viewModel.finderCustomFolderPaths, id: \.self) { folderPath in
+                        let folderName = customFolderDisplayName(for: folderPath)
+                        Button(action: {
+                            if reduceMotion {
+                                viewModel.removeFinderCustomFolder(path: folderPath)
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    viewModel.removeFinderCustomFolder(path: folderPath)
+                                }
+                            }
+                        }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundColor(Color.omniAccent)
+                                    .accessibilityHidden(true)
+                                Text(folderName)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(Color.omniTextPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 220, alignment: .leading)
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(Color.omniTextSecondary)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 26)
+                            .background(Color.omniAccent.opacity(increaseContrast ? 0.18 : 0.12))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(Color.omniAccent.opacity(increaseContrast ? 0.85 : 0.40), lineWidth: strokeWidth)
+                            )
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(OmniTactileButtonStyle())
+                        .help("Remove \(folderPath) from allowed Finder folders")
+                        .accessibilityLabel("Remove custom folder \(folderName)")
+                        .accessibilityValue(folderPath)
+                        .accessibilityHint("Removes \(folderPath) from OmniDesk custom Finder automation folders")
+                    }
+                }
+            }
+        }
+    }
+    
+    private var shortcutTimeoutSelector: some View {
+        let timeoutOptions = [15, 25, 45, 60]
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
+        return VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Shortcut Execution Timeout")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Spacer(minLength: 8)
+                    Text("\(viewModel.shortcutExecutionTimeoutSeconds)s")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(Color.omniAccent)
+                        .accessibilityHidden(true)
+                }
+                Text("Maximum runtime before cancelling unresponsive Apple Shortcuts runs")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniTextMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            
+            HStack(spacing: 6) {
+                ForEach(timeoutOptions, id: \.self) { seconds in
+                    let isSelected = (viewModel.shortcutExecutionTimeoutSeconds == seconds)
+                    Button(action: {
+                        if reduceMotion {
+                            viewModel.shortcutExecutionTimeoutSeconds = seconds
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                viewModel.shortcutExecutionTimeoutSeconds = seconds
+                            }
+                        }
+                    }) {
+                        Text("\(seconds)s")
+                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium, design: .monospaced))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundColor(isSelected ? Color.omniTextPrimary : Color.omniTextSecondary)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .background(
+                                isSelected
+                                    ? Color.omniAccent.opacity(increaseContrast ? 0.20 : 0.14)
+                                    : Color.omniInputSurface
+                            )
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(
+                                        isSelected
+                                            ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.65)
+                                            : (increaseContrast ? Color.omniBorderHover : Color.omniBorder),
+                                        lineWidth: isSelected ? 1.5 : strokeWidth
+                                    )
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(OmniTactileButtonStyle())
+                    .help("Set Apple Shortcuts execution timeout to \(seconds) seconds")
+                    .accessibilityLabel("Shortcut execution timeout \(seconds) seconds")
+                    .accessibilityValue(isSelected ? "Selected" : "Available")
+                    .accessibilityHint("Cancels unresponsive Apple Shortcuts executions after \(seconds) seconds")
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+        }
+    }
+    
+    private var listShortcutsCapsuleButton: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        return Button(action: {
+            let vm = viewModel
+            runIslandQuickActionFromSettings {
+                vm.runListShortcutsInIsland()
+            }
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                    .accessibilityHidden(true)
+                Text("List Shortcuts")
+                    .font(.system(size: 10, weight: .semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(Color.omniTextPrimary)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 26)
+            .background(Color.omniAccent.opacity(0.12))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.45), lineWidth: strokeWidth)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(OmniTactileButtonStyle())
+        .help("List installed Apple Shortcuts inside the Dynamic Island")
+        .accessibilityLabel("List Shortcuts")
+        .accessibilityHint("Closes Settings, loads installed Apple Shortcuts, and displays them in the Dynamic Island")
+    }
+    
+    private var previewDownloadsCleanupCapsuleButton: some View {
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        return Button(action: {
+            let vm = viewModel
+            runIslandQuickActionFromSettings {
+                vm.runDownloadsCleanupPreviewInIsland()
+            }
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .accessibilityHidden(true)
+                Text("Preview Downloads Cleanup")
+                    .font(.system(size: 10, weight: .semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(Color.omniTextPrimary)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 26)
+            .background(Color.omniPillBackground)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: strokeWidth)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(OmniTactileButtonStyle())
+        .help("Run a dry-run Downloads organization preview inside the Dynamic Island without moving any files")
+        .accessibilityLabel("Preview Downloads Cleanup")
+        .accessibilityHint("Closes Settings and generates a dry-run preview of how top-level Downloads files would be categorized in the Dynamic Island without moving files")
+    }
+    
+    private func runIslandQuickActionFromSettings(_ action: @escaping @MainActor @Sendable () -> Void) {
+        closeSettings()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            MainActor.assumeIsolated {
+                action()
+            }
+        }
+    }
+    
+    private func customFolderDisplayName(for path: String) -> String {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.isEmpty ? path : name
     }
     
     private var systemAccessibilityStatusRow: some View {
