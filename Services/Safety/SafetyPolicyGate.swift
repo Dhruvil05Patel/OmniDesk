@@ -71,6 +71,7 @@ public final class SafetyPolicyGate: ObservableObject {
     public static let autoApproveSystemAndWindowControlsKey = "omni_auto_approve_system_window_controls"
     public static let autoApproveClipboardAndShelfKey = "omni_auto_approve_clipboard_shelf"
     public static let autoApproveSafeFileRevealKey = "omni_auto_approve_file_reveal"
+    public static let autoApproveMeetingToolsKey = "omni_auto_approve_meeting_tools"
     
     @Published public var activeRequest: PendingConfirmationRequest? = nil
     @Published public private(set) var sessionWhitelist: Set<String> = []
@@ -122,6 +123,15 @@ public final class SafetyPolicyGate: ObservableObject {
             }
         }
     }
+    /// Allows voice/AI-triggered meeting capture (`meeting_start_recording` / `meeting_stop_and_summarize`) without modal confirmation.
+    /// Defaults to `false` so ambient voice/AI invocations always require explicit confirmation unless opted in.
+    @Published public var autoApproveMeetingTools: Bool {
+        didSet {
+            if isSharedInstance {
+                UserDefaults.standard.set(autoApproveMeetingTools, forKey: Self.autoApproveMeetingToolsKey)
+            }
+        }
+    }
     public var defaultTimeoutSeconds: Int = 60
     public var onConfirmationPromptRequested: ((PendingConfirmationRequest) -> Void)?
     
@@ -151,6 +161,10 @@ public final class SafetyPolicyGate: ObservableObject {
         "add_paths",
         "reveal_in_finder",
         "remove_item"
+    ]
+    private static let meetingToolKeys: Set<String> = [
+        "com.omnidesk.meetings:meeting_start_recording",
+        "com.omnidesk.meetings:meeting_stop_and_summarize"
     ]
     
     private static func isAutoApprovableClipboardOrShelfAction(
@@ -194,7 +208,8 @@ public final class SafetyPolicyGate: ObservableObject {
         autoApproveLiveActivityTools: Bool? = nil,
         autoApproveSystemAndWindowControls: Bool? = nil,
         autoApproveClipboardAndShelf: Bool? = nil,
-        autoApproveSafeFileReveal: Bool? = nil
+        autoApproveSafeFileReveal: Bool? = nil,
+        autoApproveMeetingTools: Bool? = nil
     ) {
         self.init(
             isShared: false,
@@ -202,7 +217,8 @@ public final class SafetyPolicyGate: ObservableObject {
             autoApproveLiveActivityTools: autoApproveLiveActivityTools,
             autoApproveSystemAndWindowControls: autoApproveSystemAndWindowControls,
             autoApproveClipboardAndShelf: autoApproveClipboardAndShelf,
-            autoApproveSafeFileReveal: autoApproveSafeFileReveal
+            autoApproveSafeFileReveal: autoApproveSafeFileReveal,
+            autoApproveMeetingTools: autoApproveMeetingTools
         )
     }
     
@@ -212,7 +228,8 @@ public final class SafetyPolicyGate: ObservableObject {
         autoApproveLiveActivityTools: Bool? = nil,
         autoApproveSystemAndWindowControls: Bool? = nil,
         autoApproveClipboardAndShelf: Bool? = nil,
-        autoApproveSafeFileReveal: Bool? = nil
+        autoApproveSafeFileReveal: Bool? = nil,
+        autoApproveMeetingTools: Bool? = nil
     ) {
         self.isSharedInstance = isShared
         if let autoApproveCursorDictation {
@@ -254,6 +271,14 @@ public final class SafetyPolicyGate: ObservableObject {
         } else {
             self.autoApproveSafeFileReveal = true
         }
+        
+        if let autoApproveMeetingTools {
+            self.autoApproveMeetingTools = autoApproveMeetingTools
+        } else if let persisted = UserDefaults.standard.object(forKey: Self.autoApproveMeetingToolsKey) as? Bool {
+            self.autoApproveMeetingTools = persisted
+        } else {
+            self.autoApproveMeetingTools = false
+        }
     }
     
     /// Evaluates action risk and returns both approval status and any user-edited arguments.
@@ -293,6 +318,9 @@ public final class SafetyPolicyGate: ObservableObject {
                 toolName: tool.name,
                 arguments: arguments
             ) {
+                return ApprovalDecisionResult(status: .autoApproved)
+            }
+            if autoApproveMeetingTools && Self.meetingToolKeys.contains(key) {
                 return ApprovalDecisionResult(status: .autoApproved)
             }
             if autoApproveReversibleActions || sessionWhitelist.contains(key) {
@@ -774,6 +802,26 @@ public final class SafetyPolicyGate: ObservableObject {
                 return "Move \(cleaned.count) item(s) to Finder Trash (reversible; includes symlink(s): \(preview)\(extra))."
             }
             return "Move \(cleaned.count) item(s) to Finder Trash (reversible)."
+            
+        case "meeting_start_recording":
+            let title = (arguments["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let title, !title.isEmpty {
+                return "Start local call + mic recording for meeting '\(title)' (a pulsing red REC badge will stay visible in the Notch)."
+            }
+            return "Start local call + mic recording for meeting notes (a pulsing red REC badge will stay visible in the Notch)."
+            
+        case "meeting_stop_and_summarize":
+            return "Stop local meeting recording and generate a structured summary and action items."
+            
+        case "gmail_create_draft":
+            let recipient = (arguments["recipient"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "unknown recipient"
+            let subject = (arguments["subject"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "(no subject)"
+            return "Create an unsent Gmail draft to '\(recipient)' with subject '\(subject)'."
+            
+        case "gmail_send_message":
+            let recipient = (arguments["recipient"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "unknown recipient"
+            let subject = (arguments["subject"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "(no subject)"
+            return "Send outbound email via Gmail to '\(recipient)' with subject '\(subject)'."
             
         default:
             return "Execute \(tool.name): \(tool.description)"

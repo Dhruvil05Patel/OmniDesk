@@ -1253,9 +1253,9 @@ struct ShortcutsAndFinderAutomationTests {
         let missingOnlyConnector = FinderFileConnector(fileService: FinderFileService(rootURLsProvider: { [missingDir] }))
         #expect(await missingOnlyConnector.checkPermissionState() == .notDetermined)
 
-        // 5b. Verify default ActionHandler registers 14 connectors BEFORE replacing F7 instances with isolated mocks
+        // 5b. Verify default ActionHandler registers 16 connectors BEFORE replacing F7 instances with isolated mocks
         let defaultConnectors = harness.handler.allConnectors
-        #expect(defaultConnectors.count == 14)
+        #expect(defaultConnectors.count == 16)
         let defaultIDs = Set(defaultConnectors.map(\.id))
         #expect(defaultIDs.contains(ShortcutsConnector.connectorId))
         #expect(defaultIDs.contains(FinderFileConnector.connectorId))

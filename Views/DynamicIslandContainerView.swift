@@ -112,6 +112,7 @@ struct DynamicIslandNotchShape: Shape, InsettableShape {
 
 /// Active Live Activity tab selector for the expanded Dynamic Island strip.
 private enum LiveActivitySourceKind: String, CaseIterable, Identifiable {
+    case recording
     case timer
     case media
     case meeting
@@ -120,6 +121,7 @@ private enum LiveActivitySourceKind: String, CaseIterable, Identifiable {
 
     var tabTitle: String {
         switch self {
+        case .recording: return "Recording"
         case .timer: return "Timer"
         case .media: return "Media"
         case .meeting: return "Next Up"
@@ -128,6 +130,7 @@ private enum LiveActivitySourceKind: String, CaseIterable, Identifiable {
 
     var iconName: String {
         switch self {
+        case .recording: return "record.circle.fill"
         case .timer: return "timer"
         case .media: return "music.note"
         case .meeting: return "calendar.badge.clock"
@@ -183,6 +186,7 @@ public struct DynamicIslandContainerView: View {
     @ObservedObject private var calendarMonitor: CalendarCountdownMonitor = .shared
     @ObservedObject private var clipboardManager: ClipboardHistoryManager = .shared
     @ObservedObject private var shelfManager: NotchShelfManager = .shared
+    @ObservedObject private var meetingManager: MeetingNotesManager = .shared
     
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -343,11 +347,14 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var shouldShowLiveActivityStrip: Bool {
-        activeTimer != nil || activeMedia != nil || activeMeeting != nil
+        meetingManager.isRecordingOrPaused || activeTimer != nil || activeMedia != nil || activeMeeting != nil
     }
     
     private var availableLiveActivitySources: [LiveActivitySourceKind] {
         var sources: [LiveActivitySourceKind] = []
+        if meetingManager.isRecordingOrPaused {
+            sources.append(.recording)
+        }
         if activeTimer != nil {
             sources.append(.timer)
         }
@@ -517,7 +524,29 @@ public struct DynamicIslandContainerView: View {
     
     @ViewBuilder
     private var collapsedLeftWingContent: some View {
-        if let timer = activeTimer {
+        if meetingManager.isRecordingOrPaused {
+            let isPaused = (meetingManager.state == .paused)
+            HStack(spacing: 3) {
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 6.5))
+                    .foregroundColor(isPaused ? Color.omniAmber : Color.omniRed)
+                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && !isPaused)
+                    .accessibilityHidden(true)
+
+                Text(isPaused ? "PAUSE" : "REC")
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .foregroundColor(isPaused ? Color.omniAmber : Color.omniRed)
+                    .lineLimit(1)
+
+                Text(meetingManager.formattedElapsedDuration)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundColor(DynamicIslandPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let timer = activeTimer {
             HStack(spacing: 4) {
                 Image(systemName: timer.state == .completed ? "checkmark.circle.fill" : "timer")
                     .font(.system(size: 10, weight: .semibold))
@@ -569,7 +598,36 @@ public struct DynamicIslandContainerView: View {
     
     @ViewBuilder
     private var collapsedRightWingContent: some View {
-        if let media = activeMedia {
+        if meetingManager.isRecordingOrPaused && activeMedia == nil && activeTimer == nil && activeMeeting == nil {
+            if meetingManager.state == .paused {
+                HStack(spacing: 3) {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(Color.omniAmber)
+                    Text("Meeting")
+                        .font(.system(size: 9, weight: .medium, design: .rounded))
+                        .foregroundColor(DynamicIslandPalette.textSecondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                HStack(spacing: 4) {
+                    LiveActivityEqualizerBars(
+                        isPlaying: true,
+                        barCount: 3,
+                        barWidth: 2,
+                        maxHeight: max(5, min(12, CGFloat(meetingManager.liveAudioLevel * 18) + 7)),
+                        spacing: 1.5,
+                        activeColor: Color.omniRed
+                    )
+                    Text("Mic")
+                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .foregroundColor(Color.omniRed)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        } else if let media = activeMedia {
             if media.playbackState == .playing {
                 HStack(spacing: 4) {
                     if activeTimer != nil || activeMeeting != nil {
@@ -678,6 +736,14 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var collapsedNonNotchLiveCue: (iconName: String, text: String, color: Color)? {
+        if meetingManager.isRecordingOrPaused {
+            let isPaused = (meetingManager.state == .paused)
+            return (
+                isPaused ? "pause.circle.fill" : "record.circle.fill",
+                isPaused ? "Paused \(meetingManager.formattedElapsedDuration)" : "REC \(meetingManager.formattedElapsedDuration)",
+                isPaused ? Color.omniAmber : Color.omniRed
+            )
+        }
         if let timer = activeTimer {
             let text = timer.state == .completed ? "Done" : timer.formattedRemaining
             return (timer.state == .completed ? "checkmark.circle.fill" : "timer", text, timerAccentColor(timer))
@@ -696,6 +762,9 @@ public struct DynamicIslandContainerView: View {
     
     private var collapsedAccessibilityValue: String {
         var parts = [collapsedCompactText]
+        if meetingManager.isRecordingOrPaused {
+            parts.append("Meeting recording \(meetingManager.state == .paused ? "paused" : "active") at \(meetingManager.formattedElapsedDuration)")
+        }
         if let timer = activeTimer {
             parts.append("\(timer.label) \(timer.state == .completed ? "completed" : "\(timer.formattedRemaining) remaining")")
         }
@@ -899,7 +968,7 @@ public struct DynamicIslandContainerView: View {
     @ViewBuilder
     private func boundedExpandedBody(maxBodyHeight: CGFloat) -> some View {
         let isSelfScrollingTab = (policyGate.activeRequest == nil)
-            && (controller.activeIslandTab == .clipboard || (controller.activeIslandTab == .shelf && viewModel.enableNotchFileShelf))
+            && (controller.activeIslandTab == .clipboard || controller.activeIslandTab == .meetings || (controller.activeIslandTab == .shelf && viewModel.enableNotchFileShelf))
         let isOverflowing = !isSelfScrollingTab && (measuredExpandedBodyHeight > maxBodyHeight)
         let resolvedHeight = min(
             max(measuredExpandedBodyHeight > 0 ? measuredExpandedBodyHeight : 120, min(100, maxBodyHeight)),
@@ -935,6 +1004,12 @@ public struct DynamicIslandContainerView: View {
             switch controller.activeIslandTab {
             case .assistant:
                 standardAssistantBody
+            case .meetings:
+                MeetingNotesNotchTabView(
+                    controller: controller,
+                    meetingManager: meetingManager,
+                    maxAvailableHeight: maxBodyHeight
+                )
             case .clipboard:
                 DynamicIslandClipboardView(
                     controller: controller,
@@ -959,9 +1034,9 @@ public struct DynamicIslandContainerView: View {
     
     private var availableIslandTabs: [DynamicIslandTab] {
         if viewModel.enableNotchFileShelf {
-            return [.assistant, .clipboard, .shelf]
+            return [.assistant, .meetings, .clipboard, .shelf]
         }
-        return [.assistant, .clipboard]
+        return [.assistant, .meetings, .clipboard]
     }
     
     private var islandTabSwitcher: some View {
@@ -974,6 +1049,7 @@ public struct DynamicIslandContainerView: View {
                 let badgeCount: Int = {
                     switch tab {
                     case .assistant: return 0
+                    case .meetings: return meetingManager.savedNotes.count
                     case .clipboard: return clipboardManager.entries.count
                     case .shelf: return shelfManager.items.count
                     }
@@ -1048,6 +1124,8 @@ public struct DynamicIslandContainerView: View {
         switch tab {
         case .assistant:
             return "Voice & command assistant"
+        case .meetings:
+            return "Bot-free local meeting recording & notes archive"
         case .clipboard:
             return "Smart Clipboard History (⌥⇧V)"
         case .shelf:
@@ -1966,6 +2044,8 @@ public struct DynamicIslandContainerView: View {
             
             if let source = selectedSource {
                 switch source {
+                case .recording:
+                    NotchMeetingRecordingActivityCard(controller: controller, meetingManager: meetingManager)
                 case .timer:
                     if let timer = timerManager.activeTimer {
                         timerActivityCard(timer)
@@ -2487,6 +2567,8 @@ public struct DynamicIslandContainerView: View {
         controller.pinExpansion()
         if isVoiceRecording {
             activationEngine.concludeCommandRecording()
+        } else if activationEngine.isExternalCaptureActive || meetingManager.isRecordingOrPaused {
+            activationEngine.triggerHotkeyActivation()
         } else {
             activationEngine.beginCommandRecording()
         }
@@ -2576,6 +2658,10 @@ extension AgentToolTraceStep {
             return "Shortcuts"
         } else if toolName.hasPrefix("finder_") {
             return "Files"
+        } else if toolName.hasPrefix("meeting_") {
+            return "Meetings"
+        } else if toolName.hasPrefix("gmail_") {
+            return "Gmail"
         }
         let prefix = toolName.split(separator: "_").first.map(String.init) ?? toolName
         return prefix.isEmpty ? "Tool" : prefix.capitalized

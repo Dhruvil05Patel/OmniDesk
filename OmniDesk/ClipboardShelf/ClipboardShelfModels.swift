@@ -11,6 +11,7 @@ import AppKit
 /// Active presentation tab inside the expanded Dynamic Island HUD.
 public nonisolated enum DynamicIslandTab: String, Codable, Sendable, CaseIterable, Equatable, Identifiable {
     case assistant
+    case meetings
     case clipboard
     case shelf
 
@@ -19,6 +20,7 @@ public nonisolated enum DynamicIslandTab: String, Codable, Sendable, CaseIterabl
     public var displayName: String {
         switch self {
         case .assistant: return "Assistant"
+        case .meetings: return "Meetings"
         case .clipboard: return "Clipboard"
         case .shelf: return "Shelf"
         }
@@ -27,6 +29,7 @@ public nonisolated enum DynamicIslandTab: String, Codable, Sendable, CaseIterabl
     public var iconName: String {
         switch self {
         case .assistant: return "sparkles"
+        case .meetings: return "record.circle"
         case .clipboard: return "doc.on.clipboard"
         case .shelf: return "tray.and.arrow.down"
         }

@@ -635,10 +635,12 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
         }
         isExpanded = expanded
         expansionReason = expanded ? reason : .collapsed
+        let hasActiveMeetingRecording = MeetingNotesManager.shared.isRecordingOrPaused
         let shouldHideAfterCollapse = !expanded
             && isFullscreenSpaceActive
             && fullscreenBehavior == .autoHide
             && !shouldRemainExpanded
+            && !hasActiveMeetingRecording
         
         if expanded {
             collapseFinalizeWorkItem?.cancel()
@@ -733,10 +735,17 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             }
             
         case .autoHide:
+            let hasActiveMeetingRecording = MeetingNotesManager.shared.isRecordingOrPaused
             let isPinnedOrUrgent = allowTemporarilyInFullscreen
+                || hasActiveMeetingRecording
                 || (isExpanded && expansionReason == .pinned)
                 || shouldRemainExpanded
             if isPinnedOrUrgent {
+                if hasActiveMeetingRecording && isExpanded && expansionReason != .pinned && !allowTemporarilyInFullscreen && !shouldRemainExpanded {
+                    isExpanded = false
+                    expansionReason = .collapsed
+                    repositionPanel(animated: false)
+                }
                 if isHiddenForFullscreen {
                     isHiddenForFullscreen = false
                     repositionPanel(animated: false)
@@ -1242,6 +1251,13 @@ public final class DynamicIslandPanelController: NSObject, ObservableObject, NSW
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.repositionPanel(animated: false)
+            }
+            .store(in: &cancellables)
+        
+        MeetingNotesManager.shared.$state
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.applyFullscreenVisibility()
             }
             .store(in: &cancellables)
     }

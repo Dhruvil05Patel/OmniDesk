@@ -207,6 +207,13 @@ public final class MainViewModel: ObservableObject {
             }
         }
     }
+    @Published public var autoApproveMeetingTools: Bool {
+        didSet {
+            if activePolicyGate.autoApproveMeetingTools != autoApproveMeetingTools {
+                activePolicyGate.autoApproveMeetingTools = autoApproveMeetingTools
+            }
+        }
+    }
     @Published public private(set) var liveActivityWingWidth: CGFloat = 0
     
     public let focusTimerManager: FocusTimerManager
@@ -215,6 +222,7 @@ public final class MainViewModel: ObservableObject {
     public let fullscreenSpaceMonitor: FullscreenSpaceMonitor
     public let clipboardHistoryManager: ClipboardHistoryManager
     public let notchShelfManager: NotchShelfManager
+    private weak var observedMeetingNotesManager: MeetingNotesManager?
     private weak var observedPanelController: DynamicIslandPanelController?
     
     private var resolvedPanelController: DynamicIslandPanelController? {
@@ -358,7 +366,8 @@ public final class MainViewModel: ObservableObject {
         fullscreenSpaceMonitor: FullscreenSpaceMonitor? = nil,
         panelController: DynamicIslandPanelController? = nil,
         clipboardHistoryManager: ClipboardHistoryManager? = nil,
-        notchShelfManager: NotchShelfManager? = nil
+        notchShelfManager: NotchShelfManager? = nil,
+        meetingNotesManager: MeetingNotesManager? = nil
     ) {
         self.isSharedInstance = isShared
         self._orchestrator = orchestrator
@@ -375,6 +384,7 @@ public final class MainViewModel: ObservableObject {
             self.observedPanelController = panelController ?? .shared
             self.clipboardHistoryManager = clipboardHistoryManager ?? .shared
             self.notchShelfManager = notchShelfManager ?? .shared
+            self.observedMeetingNotesManager = meetingNotesManager ?? .shared
         } else {
             self.focusTimerManager = focusTimerManager ?? FocusTimerManager(playCompletionSound: false, observeSystemWake: false)
             self.mediaPlaybackMonitor = mediaPlaybackMonitor ?? MediaPlaybackMonitor(observeSystem: false)
@@ -386,6 +396,7 @@ public final class MainViewModel: ObservableObject {
                 startPolling: false
             )
             self.notchShelfManager = notchShelfManager ?? NotchShelfManager()
+            self.observedMeetingNotesManager = meetingNotesManager
         }
         
         let resolvedGate: SafetyPolicyGate
@@ -417,6 +428,7 @@ public final class MainViewModel: ObservableObject {
         self.autoApproveSystemAndWindowControls = resolvedGate.autoApproveSystemAndWindowControls
         self.autoApproveClipboardAndShelf = resolvedGate.autoApproveClipboardAndShelf
         self.autoApproveSafeFileReveal = resolvedGate.autoApproveSafeFileReveal
+        self.autoApproveMeetingTools = resolvedGate.autoApproveMeetingTools
         self.enableClipboardHistory = self.clipboardHistoryManager.isEnabled
         self.persistEncryptedClipboardHistory = self.clipboardHistoryManager.persistEncryptedHistory
         self.clipboardMaxItems = self.clipboardHistoryManager.maxItems
@@ -522,6 +534,14 @@ public final class MainViewModel: ObservableObject {
             }
             .store(in: &cancellables)
         
+        resolvedGate.$autoApproveMeetingTools
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newValue in
+                guard let self, self.autoApproveMeetingTools != newValue else { return }
+                self.autoApproveMeetingTools = newValue
+            }
+            .store(in: &cancellables)
+        
         self.clipboardHistoryManager.$isEnabled
             .receive(on: RunLoop.main)
             .sink { [weak self] newValue in
@@ -611,6 +631,9 @@ public final class MainViewModel: ObservableObject {
         } else {
             hasTextInjectionPermission = AXIsProcessTrusted() && CGPreflightPostEventAccess()
         }
+        if isSharedInstance {
+            PermissionsManager.shared.refreshAll()
+        }
     }
     
     /// Requests Accessibility trust from macOS and refreshes cached permission flags.
@@ -654,29 +677,41 @@ public final class MainViewModel: ObservableObject {
     }
     
     /// Pure helper calculating symmetrical wing width per side from F4 preferences and active Live Activities.
+    /// Active meeting recordings always reserve left wing space for the privacy `REC` badge regardless of collapsed-wing toggles.
     public static func computeRequestedWingWidth(
         enableNotchLiveActivities: Bool,
         showCollapsedNotchWings: Bool,
         hasActiveTimer: Bool,
         hasActiveMedia: Bool,
-        hasUpcomingMeeting: Bool
+        hasUpcomingMeeting: Bool,
+        hasActiveMeetingRecording: Bool = false
     ) -> CGFloat {
+        if hasActiveMeetingRecording {
+            return 80
+        }
         guard enableNotchLiveActivities, showCollapsedNotchWings else { return 0 }
         guard hasActiveTimer || hasActiveMedia || hasUpcomingMeeting else { return 0 }
         return 76
     }
     
-    /// Recomputes and applies the collapsed notch wing width based on active timer, media, and meeting state.
+    /// Triggered by `MeetingNotesManager` whenever active meeting recording state changes.
+    public func refreshLiveActivityWingLayout() {
+        recomputeLiveActivityWings()
+    }
+    
+    /// Recomputes and applies the collapsed notch wing width based on active timer, media, meeting countdown, and recording state.
     public func recomputeLiveActivityWings() {
         let hasTimer = focusTimerManager.activeTimer != nil
         let hasMedia = mediaPlaybackMonitor.nowPlaying?.isActive ?? false
         let hasMeeting = calendarLeadMinutes > 0 && calendarCountdownMonitor.nextMeeting != nil
+        let hasRecording = observedMeetingNotesManager?.isRecordingOrPaused ?? false
         let width = Self.computeRequestedWingWidth(
             enableNotchLiveActivities: enableNotchLiveActivities,
             showCollapsedNotchWings: showCollapsedNotchWings,
             hasActiveTimer: hasTimer,
             hasActiveMedia: hasMedia,
-            hasUpcomingMeeting: hasMeeting
+            hasUpcomingMeeting: hasMeeting,
+            hasActiveMeetingRecording: hasRecording
         )
         if abs(liveActivityWingWidth - width) > 0.5 {
             liveActivityWingWidth = width
@@ -715,6 +750,15 @@ public final class MainViewModel: ObservableObject {
                 self?.recomputeLiveActivityWings()
             }
             .store(in: &cancellables)
+        
+        if let observedMeetingNotesManager {
+            observedMeetingNotesManager.$state
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in
+                    self?.recomputeLiveActivityWings()
+                }
+                .store(in: &cancellables)
+        }
         
         if isSharedInstance {
             focusTimerManager.onTimerCompleted = { completed in
@@ -834,6 +878,10 @@ public final class MainViewModel: ObservableObject {
     /// Starts hands-free cursor dictation into the active external application (triggered via `⌥⇧D` or HUD pill).
     public func startCursorDictation() {
         guard activePolicyGate.activeRequest == nil, SafetyPolicyGate.shared.activeRequest == nil else {
+            return
+        }
+        if isSharedInstance && (VoiceActivationEngine.shared.isExternalCaptureActive || (observedMeetingNotesManager?.isRecordingOrPaused ?? false)) {
+            showTemporaryStatus(.error("Stop active meeting capture before dictating at cursor."))
             return
         }
         

@@ -35,6 +35,7 @@
 		A1GHK0022F7B3200001216C9 /* GlobalHotKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1GHK0012F7B3200001216C9 /* GlobalHotKeyManager.swift */; };
 		A1LIM0022F7B3200001216C9 /* LoginItemManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1LIM0012F7B3200001216C9 /* LoginItemManager.swift */; };
 		A1MIC0022F7B3200001216C9 /* MenuBarExtraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1MIC0012F7B3200001216C9 /* MenuBarExtraController.swift */; };
+		A1PRM0012F900000001216C9 /* Permissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1BBBCBA2F7B2017001216C9 /* Permissions.swift */; };
 		A1WHSP032F8B0000001216C9 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1WHSP022F8B0000001216C9 /* WhisperKit */; };
 /* End PBXBuildFile section */
 
@@ -444,6 +445,7 @@
 				A1MIC0022F7B3200001216C9 /* MenuBarExtraController.swift in Sources */,
 				A1GHK0022F7B3200001216C9 /* GlobalHotKeyManager.swift in Sources */,
 				A1LIM0022F7B3200001216C9 /* LoginItemManager.swift in Sources */,
+				A1PRM0012F900000001216C9 /* Permissions.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

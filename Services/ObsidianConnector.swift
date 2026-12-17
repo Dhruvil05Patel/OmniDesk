@@ -523,4 +523,31 @@ public final class ObsidianConnector: Connector, @unchecked Sendable {
         
         return nil
     }
+
+    @MainActor
+    @discardableResult
+    public static func promptAndSaveVaultBookmark() -> Bool {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Select your Obsidian Vault folder for local Markdown search and meeting note exports."
+        panel.prompt = "Select Vault"
+
+        guard panel.runModal() == .OK, let selectedURL = panel.url else {
+            return false
+        }
+        guard let bookmark = try? selectedURL.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) else {
+            return false
+        }
+        UserDefaults.standard.set(bookmark, forKey: "ObsidianVaultBookmark")
+        if let connector = ActionHandler.shared.connector(for: "com.omnidesk.obsidian") as? ObsidianConnector {
+            connector.vaultURL = selectedURL
+        }
+        return true
+    }
 }
