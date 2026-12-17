@@ -177,6 +177,9 @@ class VoiceService: ObservableObject {
     /// Starts low-power background microphone capture feeding the shared AudioRingBuffer for wake-word detection.
     /// Runs strictly on-device without allocating an SFSpeechAudioBufferRecognitionRequest.
     func startIdleListening() {
+        guard !VoiceActivationEngine.shared.isExternalCaptureActive else {
+            return
+        }
         wantsIdleListening = true
         guard !isTransitioning else { return }
         guard state != .recording else { return }
@@ -275,10 +278,16 @@ class VoiceService: ObservableObject {
         teardownAudioEngineToIdle()
     }
     
+    /// Immediately stops recording and tears down the `AVAudioEngine` input tap so external ScreenCaptureKit capture owns the mic cleanly.
+    func releaseMicrophoneForExternalCapture() {
+        teardownAudioEngineToIdle(keepRecognitionTask: false)
+    }
+
     // MARK: - Active Command Recording (Dictation Mode)
     
     func startRecording() {
         guard !isTransitioning else { return }
+        guard !VoiceActivationEngine.shared.isExternalCaptureActive else { return }
         
         if state == .recording {
             stopRecording()
@@ -529,7 +538,9 @@ class VoiceService: ObservableObject {
         self.recognitionRequest = nil
         
         // Drop back to idleListening if wake word is enabled, otherwise release hardware immediately
-        if VoiceActivationEngine.shared.isWakeWordEnabled && !VoiceActivationEngine.shared.isMuted {
+        if VoiceActivationEngine.shared.isWakeWordEnabled
+            && !VoiceActivationEngine.shared.isMuted
+            && !VoiceActivationEngine.shared.isExternalCaptureActive {
             self.state = .idleListening
             self.isListening = true
             tapBridge.setWakeWordStreaming(true)
@@ -575,7 +586,9 @@ class VoiceService: ObservableObject {
         recognitionTask = nil
         
         // 2. If wake word is enabled and not muted, seamlessly drop back to idle listening
-        if VoiceActivationEngine.shared.isWakeWordEnabled && !VoiceActivationEngine.shared.isMuted {
+        if VoiceActivationEngine.shared.isWakeWordEnabled
+            && !VoiceActivationEngine.shared.isMuted
+            && !VoiceActivationEngine.shared.isExternalCaptureActive {
             self.state = .idleListening
             self.isListening = true
             tapBridge.setWakeWordStreaming(true)

@@ -162,6 +162,11 @@ public final class VoiceActivationEngine: ObservableObject {
     
     /// Triggered by ⌘⌥O: Expands the island, speaks the acknowledgement ("Yes Boss"), then listens for the command.
     public func triggerHotkeyActivation() {
+        guard !isExternalCaptureActive else {
+            lastErrorMessage = "Stop active meeting capture before using voice commands."
+            DynamicIslandPanelController.shared.setExpanded(true)
+            return
+        }
         if isMuted {
             isMuted = false
         }
@@ -189,6 +194,7 @@ public final class VoiceActivationEngine: ObservableObject {
     
     /// Triggered when the wake word "Nexus" is spotted from continuous audio evaluation.
     public func triggerWakeWordActivation(keyword: String = "NEXUS") {
+        guard !isExternalCaptureActive else { return }
         if isMuted {
             isMuted = false
         }
@@ -231,7 +237,7 @@ public final class VoiceActivationEngine: ObservableObject {
     }
     
     public func startBackgroundWakeWordListening() {
-        guard isWakeWordEnabled, !isMuted else { return }
+        guard isWakeWordEnabled, !isMuted, !isExternalCaptureActive else { return }
         voiceService.startIdleListening()
         startWakeDetectionTimer()
     }
@@ -240,6 +246,35 @@ public final class VoiceActivationEngine: ObservableObject {
         stopWakeDetectionTimer()
         if state != .recording {
             voiceService.stopIdleListening()
+        }
+    }
+
+    @Published public private(set) var isExternalCaptureActive: Bool = false
+    private var wasWakeSuspendedForExternalCapture: Bool = false
+
+    /// Unconditionally releases `AVAudioEngine` mic ownership while external `SCStream` meeting capture owns hardware audio.
+    public func suspendWakeWordForExternalCapture() {
+        isExternalCaptureActive = true
+        if !wasWakeSuspendedForExternalCapture {
+            wasWakeSuspendedForExternalCapture = isWakeWordEnabled && !isMuted
+        }
+        stopWakeDetectionTimer()
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        voiceService.releaseMicrophoneForExternalCapture()
+        if state == .recording || state == .awaitingApproval || state == .awake {
+            transition(to: .listening)
+        }
+    }
+
+    /// Restores background wake-word listening after external meeting capture releases hardware audio.
+    public func resumeWakeWordAfterExternalCapture() {
+        guard isExternalCaptureActive else { return }
+        isExternalCaptureActive = false
+        let shouldResume = wasWakeSuspendedForExternalCapture
+        wasWakeSuspendedForExternalCapture = false
+        if shouldResume && isWakeWordEnabled && !isMuted {
+            startBackgroundWakeWordListening()
         }
     }
     
@@ -354,6 +389,10 @@ public final class VoiceActivationEngine: ObservableObject {
     // MARK: - Command Recording Lifecycle
     
     public func beginCommandRecording() {
+        guard !isExternalCaptureActive else {
+            lastErrorMessage = "Stop active meeting capture before recording voice commands."
+            return
+        }
         guard !isMuted else {
             transition(to: .muted)
             return
@@ -537,7 +576,7 @@ public final class VoiceActivationEngine: ObservableObject {
         print("☀️ [VoiceActivationEngine] System wake detected — settling CoreAudio before re-arming.")
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
-            if self.isWakeWordEnabled && !self.isMuted {
+            if !self.isExternalCaptureActive && self.isWakeWordEnabled && !self.isMuted {
                 self.startBackgroundWakeWordListening()
             }
         }
@@ -546,7 +585,7 @@ public final class VoiceActivationEngine: ObservableObject {
     public func handleAudioConfigurationChange() {
         print("🎧 [VoiceActivationEngine] Audio route or hardware configuration changed.")
         Task { @MainActor in
-            if self.state != .recording && self.isWakeWordEnabled && !self.isMuted {
+            if !self.isExternalCaptureActive && self.state != .recording && self.isWakeWordEnabled && !self.isMuted {
                 self.voiceService.stopIdleListening()
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 self.voiceService.startIdleListening()
