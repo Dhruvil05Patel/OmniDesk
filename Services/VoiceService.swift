@@ -285,9 +285,21 @@ class VoiceService: ObservableObject {
         }
         
         let config = WhisperKitEngine.shared.currentConfig()
-        let needsSystemSpeech = (config.selectedEngine == .appleSystem)
-            || !WhisperKitEngine.shared.hasModelWeightsLoaded
-            || config.fallbackToSystemSpeech
+        let isOfflineLocked = AIProviderRouter.shared.currentConfigurationSnapshot().offlineLocalOnlyMode
+        let whisperReady = WhisperKitEngine.shared.hasModelWeightsLoaded
+        let needsSystemSpeech: Bool = {
+            if isOfflineLocked && config.selectedEngine == .whisperKit && whisperReady {
+                return false
+            }
+            return (config.selectedEngine == .appleSystem)
+                || !whisperReady
+                || (!isOfflineLocked && config.fallbackToSystemSpeech)
+        }()
+
+        if isOfflineLocked && needsSystemSpeech && speechRecognizer?.supportsOnDeviceRecognition != true {
+            self.state = .permissionDenied("Offline Local-Only Mode requires downloaded WhisperKit weights or macOS on-device Dictation assets for this locale.")
+            return
+        }
         
         if !needsSystemSpeech || SFSpeechRecognizer.authorizationStatus() == .authorized {
             requestMicrophoneAndRecord()
@@ -348,13 +360,28 @@ class VoiceService: ObservableObject {
         recognitionRequest = nil
         
         let config = WhisperKitEngine.shared.currentConfig()
-        let shouldAttachSystemSpeech = (config.selectedEngine == .appleSystem)
-            || !WhisperKitEngine.shared.hasModelWeightsLoaded
-            || config.fallbackToSystemSpeech
+        let isOfflineLocked = AIProviderRouter.shared.currentConfigurationSnapshot().offlineLocalOnlyMode
+        let whisperReady = WhisperKitEngine.shared.hasModelWeightsLoaded
+        let shouldAttachSystemSpeech: Bool = {
+            if isOfflineLocked && config.selectedEngine == .whisperKit && whisperReady {
+                return false
+            }
+            return (config.selectedEngine == .appleSystem)
+                || !whisperReady
+                || (!isOfflineLocked && config.fallbackToSystemSpeech)
+        }()
+
+        if isOfflineLocked && shouldAttachSystemSpeech && speechRecognizer?.supportsOnDeviceRecognition != true {
+            self.state = .permissionDenied("Offline Local-Only Mode blocked network speech streaming because on-device Apple Speech is unavailable for this locale.")
+            return
+        }
         
         if shouldAttachSystemSpeech && SFSpeechRecognizer.authorizationStatus() == .authorized {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
+            if isOfflineLocked {
+                request.requiresOnDeviceRecognition = true
+            }
             self.recognitionRequest = request
             
             recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in

@@ -172,17 +172,26 @@ public nonisolated enum AgentTransportError: LocalizedError, Sendable, Equatable
     case invalidURL
     case httpError(statusCode: Int, body: String)
     case invalidResponse(String)
+    case providerSpecific(provider: String, reason: String)
+    case offlineLocalServerUnavailable(String)
+    case cliUnavailable(String)
     
     public var errorDescription: String? {
         switch self {
         case .missingAPIKey:
             return "GROQ_API_KEY is missing."
         case .invalidURL:
-            return "Invalid Groq API endpoint URL."
+            return "Invalid AI provider endpoint URL."
         case .httpError(let statusCode, let body):
-            return "Groq API HTTP \(statusCode): \(body)"
+            return "Provider HTTP \(statusCode): \(body)"
         case .invalidResponse(let reason):
-            return "Invalid Groq response: \(reason)"
+            return "Invalid AI response: \(reason)"
+        case .providerSpecific(let provider, let reason):
+            return "\(provider): \(reason)"
+        case .offlineLocalServerUnavailable(let reason):
+            return reason
+        case .cliUnavailable(let reason):
+            return reason
         }
     }
 }

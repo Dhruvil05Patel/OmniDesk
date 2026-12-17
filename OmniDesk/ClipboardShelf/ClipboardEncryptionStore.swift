@@ -646,7 +646,7 @@ public nonisolated final class SystemClipboardTextTransformer: ClipboardTextTran
 
     private let transport: any LLMToolTransportProtocol
 
-    public init(transport: any LLMToolTransportProtocol = GroqToolTransport()) {
+    public init(transport: any LLMToolTransportProtocol = AIProviderRouter.shared) {
         self.transport = transport
     }
 

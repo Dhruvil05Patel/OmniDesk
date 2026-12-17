@@ -14,6 +14,7 @@ struct DashboardView: View {
     @ObservedObject private var voiceService: VoiceService = .shared
     @ObservedObject private var viewModel: MainViewModel = .shared
     @ObservedObject private var themeManager = ThemeManager.shared
+    @ObservedObject private var providerManager = AIProviderManager.shared
     @ObservedObject private var policyGate = SafetyPolicyGate.shared
     @ObservedObject private var timerManager: FocusTimerManager = .shared
     @ObservedObject private var mediaMonitor: MediaPlaybackMonitor = .shared
@@ -54,16 +55,38 @@ struct DashboardView: View {
                 
                 HStack(spacing: 8) {
                     // Status Pill
+                    let headerSeverity = providerManager.headerStatusSeverity
                     HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color.omniEmerald)
-                            .frame(width: 6, height: 6)
-                            .shadow(color: Color.omniEmerald.opacity(0.5), radius: 3)
-                            .accessibilityHidden(true)
+                        Group {
+                            switch headerSeverity {
+                            case .unavailable:
+                                Image(systemName: "exclamationmark.octagon.fill")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(Color.omniRed)
+                            case .warning:
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(Color.omniAmber)
+                            default:
+                                if providerManager.isOfflinePrivacyLocked {
+                                    Image(systemName: "lock.fill")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundColor(Color.omniEmerald)
+                                } else {
+                                    Circle()
+                                        .fill(Color.omniEmerald)
+                                        .frame(width: 6, height: 6)
+                                        .shadow(color: Color.omniEmerald.opacity(0.5), radius: 3)
+                                }
+                            }
+                        }
+                        .accessibilityHidden(true)
                         
-                        Text("Groq Cloud Ready")
+                        Text(providerManager.headerStatusText)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundColor(Color.omniTextSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -73,8 +96,9 @@ struct DashboardView: View {
                         Capsule()
                             .stroke(strokeColor, lineWidth: strokeWidth)
                     )
+                    .help(providerManager.headerStatusText)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Inference backend status: Groq Cloud Ready")
+                    .accessibilityLabel("Inference backend status: \(headerSeverity.message)")
                     
                     // Settings Button (opens dedicated SettingsWindowController consistently with ⌘, and Dynamic Island)
                     Button(action: { SettingsWindowController.shared.show() }) {
@@ -489,7 +513,7 @@ struct DashboardView: View {
         case .listening:
             return "Listening..."
         case .processing:
-            return "Synthesizing with Groq AI..."
+            return "Synthesizing with \(providerManager.effectiveProvider.shortBadgeName)..."
         case .actionSuccess(let msg):
             return msg
         case .error(let err):
@@ -624,6 +648,8 @@ struct SettingsView: View {
     @ObservedObject private var mediaMonitor = MediaPlaybackMonitor.shared
     @ObservedObject private var clipboardManager = ClipboardHistoryManager.shared
     @ObservedObject private var shelfManager = NotchShelfManager.shared
+    @ObservedObject private var whisperModelManager = WhisperKitModelManager.shared
+    @ObservedObject private var providerManager = AIProviderManager.shared
     @State private var whisperConfig = WhisperKitEngine.shared.currentConfig()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -826,6 +852,7 @@ struct SettingsView: View {
                                 set: {
                                     whisperConfig.modelTier = $0
                                     WhisperKitEngine.shared.updateConfig(whisperConfig)
+                                    whisperModelManager.refreshStatus()
                                 }
                             )) {
                                 ForEach(WhisperModelTier.allCases) { tier in
@@ -835,6 +862,8 @@ struct SettingsView: View {
                             .pickerStyle(MenuPickerStyle())
                             .frame(width: 200)
                         }
+
+                        WhisperKitWeightsManagerRow(selectedTier: whisperConfig.modelTier)
                         
                         // Whisper Language Option
                         HStack {
@@ -882,16 +911,18 @@ struct SettingsView: View {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 9.5))
                             .foregroundColor(Color.omniAccent)
+                            .accessibilityHidden(true)
                         Text(whisperConfig.selectedEngine == .whisperKit
-                             ? (WhisperKitEngine.shared.hasModelWeightsLoaded
+                             ? (whisperModelManager.downloadedTiers.contains(whisperConfig.modelTier) || WhisperKitEngine.shared.hasModelWeightsLoaded
                                 ? "100% On-Device: Audio is tokenized in local RAM via Apple Neural Engine (ANE). Zero bytes sent to cloud."
-                                : "Local Whisper weights not bundled yet — automatically using Apple System Speech so commands transcribe cleanly.")
+                                : "Local Whisper weights not downloaded yet — automatically using Apple System Speech until downloaded above.")
                              : "Native Apple Speech recognition active. On-device or Siri dictation depending on macOS locale availability.")
                             .font(.system(size: 9.5))
                             .foregroundColor(Color.omniTextMuted)
                             .lineSpacing(2)
                     }
                     .padding(.top, 2)
+                    .accessibilityElement(children: .combine)
                 }
                 .minimalCard(padding: 14, cornerRadius: 10)
                 
@@ -932,6 +963,20 @@ struct SettingsView: View {
                         Divider()
                             .background(Color.omniBorder)
                         
+                        if providerManager.config.offlineLocalOnlyMode {
+                            HStack(spacing: 5) {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(Color.omniEmerald)
+                                    .accessibilityHidden(true)
+                                Text("Offline Local Lock active — voice feedback uses 100% offline Apple Natural speech instead of Groq Orpheus.")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundColor(Color.omniEmerald)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+
                         // Voice Engine Picker (Auto / Groq Orpheus / Apple Natural)
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -1230,47 +1275,8 @@ struct SettingsView: View {
             }
             .minimalCard(padding: 14, cornerRadius: 10)
             
-            // Intelligence Engine Info
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(Color.omniAccent)
-                        .accessibilityHidden(true)
-                    
-                    Text("INTELLIGENCE ENGINE")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color.omniTextSecondary)
-                        .tracking(0.6)
-                }
-                
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Active LLM")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(Color.omniTextPrimary)
-                        Text("Groq Cloud Ultra-Low Latency Inference")
-                            .font(.system(size: 10))
-                            .foregroundColor(Color.omniTextMuted)
-                    }
-                    
-                    Spacer()
-                    
-                    Text(GroqToolTransport.defaultPrimaryModel)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundColor(Color.omniEmerald)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3.5)
-                        .background(Color.omniEmerald.opacity(0.12))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(Color.omniEmerald.opacity(increaseContrast ? 0.70 : 0.30), lineWidth: increaseContrast ? 1.5 : 1.0)
-                        )
-                        .accessibilityLabel("Active LLM model: \(GroqToolTransport.defaultPrimaryModel)")
-                }
-            }
-            .minimalCard(padding: 14, cornerRadius: 10)
+            // Intelligence Engine & AI Provider Hub
+            AIProviderSettingsSection()
             
             // Safety & Live Connectors Testing Section
             VStack(alignment: .leading, spacing: 10) {

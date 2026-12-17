@@ -40,7 +40,7 @@ public final class AgentOrchestrator: ObservableObject {
         clock: @escaping @Sendable () -> Date = { Date() },
         fallbackClassifier: (@MainActor (String) async -> AIResponse?)? = nil
     ) {
-        self.transport = transport ?? GroqToolTransport()
+        self.transport = transport ?? AIProviderRouter.shared
         self.actionHandler = actionHandler ?? .shared
         self.maxSteps = max(1, maxSteps)
         self.maxConversationMessages = max(2, maxConversationMessages)
@@ -136,10 +136,46 @@ public final class AgentOrchestrator: ObservableObject {
                 }
                 
                 if toolTrace.isEmpty {
-                    // Remove the unanswered user message so offline fallback does not leave dangling turns
+                    // Remove the unanswered user message so error paths never leave dangling consecutive `.user` turns.
                     if conversationMessages.last?.role == .user {
                         conversationMessages.removeLast()
                     }
+
+                    let routerConfig = AIProviderRouter.shared.currentConfigurationSnapshot()
+                    if let transportError = error as? AgentTransportError {
+                        switch transportError {
+                        case .offlineLocalServerUnavailable(let reason),
+                             .cliUnavailable(let reason):
+                            return AgentExecutionResult(
+                                reply: reason,
+                                toolTrace: [],
+                                usedFallbackClassifier: false,
+                                didModifyTasks: false
+                            )
+                        case .providerSpecific(let provider, let reason):
+                            if fallbackClassifier == nil && provider != LLMProviderKind.groq.displayName {
+                                return AgentExecutionResult(
+                                    reply: "\(provider): \(reason)",
+                                    toolTrace: [],
+                                    usedFallbackClassifier: false,
+                                    didModifyTasks: false
+                                )
+                            }
+                        default:
+                            break
+                        }
+                    }
+
+                    // Never silently fall back to Groq Cloud when another active provider is selected (unless an explicit test classifier is injected).
+                    if fallbackClassifier == nil && (routerConfig.offlineLocalOnlyMode || routerConfig.activeProvider != .groq) {
+                        return AgentExecutionResult(
+                            reply: "\(routerConfig.effectiveProvider.displayName): \(error.localizedDescription)",
+                            toolTrace: [],
+                            usedFallbackClassifier: false,
+                            didModifyTasks: false
+                        )
+                    }
+
                     return await handleZeroToolFallback(userInput: trimmed)
                 } else {
                     let summary = Self.summarizeCompletedTrace(toolTrace, fallbackError: error)
@@ -440,8 +476,8 @@ public final class AgentOrchestrator: ObservableObject {
         if conversationMessages.count > maxConversationMessages {
             let excess = conversationMessages.count - maxConversationMessages
             conversationMessages.removeFirst(excess)
-            // Avoid leaving orphaned `.tool` messages without their preceding assistant tool call
-            while let first = conversationMessages.first, first.role == .tool {
+            // Enforce valid leading turn: remove orphaned `.tool` / `.assistant` messages so Anthropic's first-turn user invariant holds.
+            while let first = conversationMessages.first, first.role != .user {
                 conversationMessages.removeFirst()
             }
         }

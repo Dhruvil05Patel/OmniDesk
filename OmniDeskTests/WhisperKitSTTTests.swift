@@ -184,4 +184,92 @@ final class WhisperKitSTTTests: XCTestCase {
         engine.setWhisperLanguageOption(.auto)
         engine.setWhisperFallbackToSystem(true)
     }
+
+    // MARK: - On-Device Core ML Weight Cache, Progress & Deletion Tests
+
+    func testWhisperKitCacheRequiresBothEncoderAndDecoderAndMeasuresSize() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WhisperCacheTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let modelDir = tempRoot
+            .appendingPathComponent("models", isDirectory: true)
+            .appendingPathComponent("argmaxinc", isDirectory: true)
+            .appendingPathComponent("whisperkit-coreml", isDirectory: true)
+            .appendingPathComponent("openai_whisper-base", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+
+        // Partial download containing ONLY AudioEncoder.mlmodelc must NOT be marked ready
+        let encoderDir = modelDir.appendingPathComponent("AudioEncoder.mlmodelc", isDirectory: true)
+        try FileManager.default.createDirectory(at: encoderDir, withIntermediateDirectories: true)
+        XCTAssertNil(WhisperKitConfig.resolveCachedModelFolder(for: .base, in: tempRoot))
+
+        // Adding TextDecoder.mlmodelc completes the compiled bundle requirement
+        let decoderDir = modelDir.appendingPathComponent("TextDecoder.mlmodelc", isDirectory: true)
+        try FileManager.default.createDirectory(at: decoderDir, withIntermediateDirectories: true)
+        let dummyWeights = Data(repeating: 0xAB, count: 4096)
+        try dummyWeights.write(to: decoderDir.appendingPathComponent("weights.bin"))
+
+        let resolved = WhisperKitConfig.resolveCachedModelFolder(for: .base, in: tempRoot)
+        XCTAssertNotNil(resolved)
+        let byteSize = WhisperKitConfig.cachedModelSizeBytes(for: .base, in: tempRoot)
+        XCTAssertEqual(byteSize, 4096)
+
+        try WhisperKitConfig.deleteCachedModel(for: .base, in: tempRoot)
+        XCTAssertNil(WhisperKitConfig.resolveCachedModelFolder(for: .base, in: tempRoot))
+    }
+
+    func testWhisperKitEngineDownloadHookAndCustomTranscriberOffline() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WhisperEngineTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let testConfig = WhisperKitConfig(selectedEngine: .whisperKit, modelTier: .tiny, languageOption: .english)
+        var phases: [String] = []
+
+        let engine = WhisperKitEngine(
+            config: testConfig,
+            baseDirectoryURL: tempRoot,
+            customDownloader: { tier, baseURL, progressCallback in
+                progressCallback(0.5)
+                progressCallback(1.0)
+                let folder = baseURL
+                    .appendingPathComponent("models/argmaxinc/whisperkit-coreml/\(tier.whisperKitVariant)", isDirectory: true)
+                let enc = folder.appendingPathComponent("AudioEncoder.mlmodelc", isDirectory: true)
+                let dec = folder.appendingPathComponent("TextDecoder.mlmodelc", isDirectory: true)
+                try FileManager.default.createDirectory(at: enc, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: dec, withIntermediateDirectories: true)
+                try Data(repeating: 1, count: 2048).write(to: enc.appendingPathComponent("model.bin"))
+                return folder
+            },
+            customTranscriber: { _, tier, language in
+                "Decoded offline [\(tier.shortName):\(language ?? "auto")]"
+            }
+        )
+
+        let bytes = try await engine.downloadAndLoadModel(
+            tier: .tiny,
+            progressHandler: { progress in
+                phases.append("progress:\(Int(progress * 100))")
+            },
+            onCompilingPhase: {
+                phases.append("compiling")
+            }
+        )
+        XCTAssertEqual(bytes, 2048)
+        XCTAssertTrue(phases.contains("progress:50"))
+        XCTAssertTrue(phases.contains("progress:100"))
+        XCTAssertTrue(phases.contains("compiling"))
+        XCTAssertTrue(engine.hasModelWeightsLoaded)
+
+        var voiceAudio = [Float](repeating: 0.0, count: 16000)
+        for i in 0..<16000 {
+            voiceAudio[i] = sin(Float(i) * 0.1) * 0.25
+        }
+        let transcript = try await engine.transcribe(audioSamples: voiceAudio, sampleRate: 16000.0, language: "en")
+        XCTAssertEqual(transcript, "Decoded offline [Tiny:en]")
+
+        try engine.deleteCachedModel(for: .tiny)
+        XCTAssertNil(engine.cachedModelFolderURL(for: .tiny))
+    }
 }

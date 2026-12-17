@@ -35,6 +35,7 @@
 		A1GHK0022F7B3200001216C9 /* GlobalHotKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1GHK0012F7B3200001216C9 /* GlobalHotKeyManager.swift */; };
 		A1LIM0022F7B3200001216C9 /* LoginItemManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1LIM0012F7B3200001216C9 /* LoginItemManager.swift */; };
 		A1MIC0022F7B3200001216C9 /* MenuBarExtraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1MIC0012F7B3200001216C9 /* MenuBarExtraController.swift */; };
+		A1WHSP032F8B0000001216C9 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1WHSP022F8B0000001216C9 /* WhisperKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -125,6 +126,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1WHSP032F8B0000001216C9 /* WhisperKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -286,6 +288,7 @@
 			);
 			name = OmniDesk;
 			packageProductDependencies = (
+				A1WHSP022F8B0000001216C9 /* WhisperKit */,
 			);
 			productName = OmniDesk;
 			productReference = A1BBBC7A2F7B05D0001216C9 /* OmniDesk.app */;
@@ -369,6 +372,9 @@
 			);
 			mainGroup = A1BBBC712F7B05D0001216C9;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A1WHSP012F8B0000001216C9 /* XCRemoteSwiftPackageReference "WhisperKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1BBBC7B2F7B05D0001216C9 /* Products */;
 			projectDirPath = "";
@@ -859,6 +865,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A1WHSP012F8B0000001216C9 /* XCRemoteSwiftPackageReference "WhisperKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/argmaxinc/WhisperKit.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.1.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A1WHSP022F8B0000001216C9 /* WhisperKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1WHSP012F8B0000001216C9 /* XCRemoteSwiftPackageReference "WhisperKit" */;
+			productName = WhisperKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A1BBBC722F7B05D0001216C9 /* Project object */;
 }
