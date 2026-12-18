@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="symTitanium" x1="180" y1="220" x2="720" y2="680" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="55%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+    <linearGradient id="symPrism" x1="820" y1="420" x2="280" y2="880" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8A94FF"/>
+      <stop offset="55%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+  </defs>
+  <g id="icon">
+    <path d="M 332.00 108.00 Q 350.00 108.00 350.00 126.00 L 350.00 158.00 Q 350.00 184.00 376.00 184.00 L 648.00 184.00 Q 674.00 184.00 674.00 158.00 L 674.00 126.00 Q 674.00 108.00 692.00 108.00 Z" fill="#0F172A"/>
+    <path d="M 245.51 754.74 A 322.00 322.00 0 0 1 719.61 327.86 L 622.97 414.87 A 194.00 194.00 0 0 0 342.15 667.73 Z" fill="url(#symTitanium)"/>
+    <path d="M 778.49 393.26 A 322.00 322.00 0 0 1 304.39 820.14 L 401.03 733.13 A 194.00 194.00 0 0 0 681.85 480.27 Z" fill="url(#symPrism)"/>
+    <path d="M 512.00 452.00 Q 538.00 548.00 634.00 574.00 Q 538.00 600.00 512.00 696.00 Q 486.00 600.00 390.00 574.00 Q 486.00 548.00 512.00 452.00 Z" fill="#4F46E5"/>
+    <path d="M 512.00 452.00 L 512.00 574.00 L 512.00 696.00 Q 486.00 600.00 390.00 574.00 Q 486.00 548.00 512.00 452.00 Z" fill="#0F172A"/>
+  </g>
+</svg>

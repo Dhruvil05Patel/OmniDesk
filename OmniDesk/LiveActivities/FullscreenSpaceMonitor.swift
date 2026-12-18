@@ -23,6 +23,7 @@ public nonisolated final class SystemFullscreenDetector: FullscreenDetecting, @u
             frontmostPID: pid_t?,
             frontmostIsOwnProcess: Bool,
             targetScreenFrame: CGRect?,
+            targetVisibleMaxY: CGFloat?,
             notchHeight: CGFloat,
             primaryScreenMaxY: CGFloat,
             axTrusted: Bool
@@ -46,6 +47,7 @@ public nonisolated final class SystemFullscreenDetector: FullscreenDetecting, @u
                 frontPID,
                 isOwn,
                 targetScreen?.frame,
+                targetScreen?.visibleFrame.maxY,
                 notchH,
                 primaryMaxY,
                 AXIsProcessTrusted()
@@ -67,21 +69,50 @@ public nonisolated final class SystemFullscreenDetector: FullscreenDetecting, @u
         }
 
         // Signal 3: Notch-aware CGWindowListCopyWindowInfo bounds normalization.
-        // When Accessibility is trusted and the active window already reported AXFullScreen == false,
-        // require full display coverage (no below-notch slack) so Desktop Fill/Zoom windows with
-        // an auto-hidden Dock do not falsely trigger fullscreen auto-hide.
+        // Only allow below-notch slack when Accessibility is unavailable AND an external frontmost app
+        // rises above the visible desktop menu bar (so background Window -> Fill apps and OmniDesk itself
+        // never falsely hide the notch HUD).
         guard let screenFrame = context.targetScreenFrame else {
             return false
         }
-        let fallbackNotchSlack: CGFloat = (context.axTrusted && !context.frontmostIsOwnProcess)
+        let fallbackNotchSlack: CGFloat = (context.axTrusted || context.frontmostIsOwnProcess)
             ? 0
             : context.notchHeight
         return Self.hasFullscreenCGWindow(
             screenFrame: screenFrame,
+            visibleScreenMaxY: context.targetVisibleMaxY,
             notchHeight: fallbackNotchSlack,
             primaryScreenMaxY: context.primaryScreenMaxY,
-            ownPID: ProcessInfo.processInfo.processIdentifier
+            ownPID: ProcessInfo.processInfo.processIdentifier,
+            frontmostExternalPID: context.frontmostIsOwnProcess ? nil : context.frontmostPID
         )
+    }
+
+    /// Computes effective below-notch slack for a candidate CG window, ensuring background windows
+    /// and windows positioned strictly below the visible macOS menu bar (`Window -> Fill`) never masquerade as fullscreen.
+    public static func effectiveNotchSlack(
+        windowRectInCGCoords: CGRect,
+        screenFrame: CGRect,
+        visibleScreenMaxY: CGFloat?,
+        baseNotchHeight: CGFloat,
+        primaryScreenMaxY: CGFloat,
+        ownerPID: pid_t,
+        frontmostExternalPID: pid_t?
+    ) -> CGFloat {
+        guard baseNotchHeight > 0 else { return 0 }
+        if let frontmostExternalPID, ownerPID != frontmostExternalPID {
+            return 0
+        }
+        if frontmostExternalPID == nil {
+            return 0
+        }
+        if let visibleMaxY = visibleScreenMaxY, visibleMaxY < screenFrame.maxY - 0.5 {
+            let appKitTopY = primaryScreenMaxY - windowRectInCGCoords.origin.y
+            if appKitTopY <= visibleMaxY + 0.5 {
+                return 0
+            }
+        }
+        return baseNotchHeight
     }
 
     /// Pure geometry helper converting CoreGraphics top-left window rects into AppKit coordinates
@@ -149,9 +180,11 @@ public nonisolated final class SystemFullscreenDetector: FullscreenDetecting, @u
 
     private static func hasFullscreenCGWindow(
         screenFrame: CGRect,
+        visibleScreenMaxY: CGFloat?,
         notchHeight: CGFloat,
         primaryScreenMaxY: CGFloat,
-        ownPID: pid_t
+        ownPID: pid_t,
+        frontmostExternalPID: pid_t?
     ) -> Bool {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let windowInfoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
@@ -173,10 +206,20 @@ public nonisolated final class SystemFullscreenDetector: FullscreenDetecting, @u
                 continue
             }
 
+            let windowNotchSlack = effectiveNotchSlack(
+                windowRectInCGCoords: windowRect,
+                screenFrame: screenFrame,
+                visibleScreenMaxY: visibleScreenMaxY,
+                baseNotchHeight: notchHeight,
+                primaryScreenMaxY: primaryScreenMaxY,
+                ownerPID: ownerPID,
+                frontmostExternalPID: frontmostExternalPID
+            )
+
             if isWindowRectFullscreen(
                 windowRectInCGCoords: windowRect,
                 screenFrame: screenFrame,
-                notchHeight: notchHeight,
+                notchHeight: windowNotchSlack,
                 primaryScreenMaxY: primaryScreenMaxY,
                 isStandardLayerZero: isStandardLayerZero,
                 isOwnProcess: isOwnProcess

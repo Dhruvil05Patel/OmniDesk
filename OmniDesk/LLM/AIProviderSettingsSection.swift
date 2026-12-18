@@ -59,6 +59,9 @@ struct AIProviderSettingsSection: View {
             apiKeyDraft = ""
             showKeySaveConfirmation = false
         }
+        .task {
+            await providerManager.refreshEnvironmentStatus(probeInactiveLocalServers: true)
+        }
     }
 
     // MARK: - Header & Status Pill

@@ -389,31 +389,37 @@ public struct DynamicIslandContainerView: View {
     }
     
     // MARK: - Collapsed Notch Pill View
+
+    private var collapsedEdgeLightMode: OmniNotchEdgeLightMode {
+        OmniNotchEdgeLightMode.resolve(
+            markState: currentMarkState,
+            isHovered: isHovered,
+            isDragHovered: controller.isFileDragHoveredOverNotch,
+            isMeetingRecording: meetingManager.isRecordingOrPaused,
+            isMeetingPaused: meetingManager.state == .paused,
+            hasHardwareNotch: controller.hasNotch,
+            hasWings: controller.collapsedWingWidth > 0
+        )
+    }
     
     private var collapsedPillView: some View {
         let notchShape = DynamicIslandNotchShape(topCurveRadius: controller.hasNotch ? 2 : 4, bottomCornerRadius: controller.hasNotch ? 8 : 11)
-        let strokeOpacity: Double = {
-            if increaseContrast { return controller.hasNotch && controller.collapsedWingWidth <= 0 && !isHovered ? 0.24 : 0.45 }
-            if isHovered { return 0.28 }
-            return controller.hasNotch ? 0.0 : 0.14
-        }()
-        let pillStrokeColor = increaseContrast
-            ? DynamicIslandPalette.highContrastSurfaceStroke.opacity(strokeOpacity > 0 ? 1.0 : 0.0)
-            : DynamicIslandPalette.textPrimary.opacity(strokeOpacity)
-        let pillStrokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        let edgeLightMode = collapsedEdgeLightMode
         
         return ZStack {
             if controller.hasNotch {
                 if controller.collapsedWingWidth > 0 {
-                    collapsedNotchWingsView(notchShape: notchShape, strokeOpacity: strokeOpacity)
+                    collapsedNotchWingsView(notchShape: notchShape, edgeLightMode: edgeLightMode)
                 } else {
-                    // Hidden stealth cutout matching physical notch bounds until hovered or active
+                    // Hidden stealth cutout matching physical notch bounds until hovered, active, or Edge Light triggers
                     notchShape
                         .fill(Color.black)
                         .overlay(
-                            notchShape
-                                .inset(by: 0.5)
-                                .stroke(pillStrokeColor, lineWidth: pillStrokeWidth)
+                            OmniNotchEdgeLightOverlay(
+                                shape: notchShape,
+                                mode: edgeLightMode,
+                                isHovered: isHovered
+                            )
                         )
                 }
             } else {
@@ -458,9 +464,11 @@ public struct DynamicIslandContainerView: View {
                     notchShape
                         .fill(Color.black)
                         .overlay(
-                            notchShape
-                                .inset(by: 0.5)
-                                .stroke(pillStrokeColor, lineWidth: pillStrokeWidth)
+                            OmniNotchEdgeLightOverlay(
+                                shape: notchShape,
+                                mode: edgeLightMode,
+                                isHovered: isHovered
+                            )
                         )
                         .shadow(color: Color.black.opacity(0.4), radius: 2, y: 1)
                 )
@@ -488,7 +496,7 @@ public struct DynamicIslandContainerView: View {
         .accessibilityAddTraits(.isButton)
     }
     
-    private func collapsedNotchWingsView(notchShape: DynamicIslandNotchShape, strokeOpacity: Double) -> some View {
+    private func collapsedNotchWingsView(notchShape: DynamicIslandNotchShape, edgeLightMode: OmniNotchEdgeLightMode) -> some View {
         let centerNotchWidth = max(150, controller.activeNotchRect.width)
         return HStack(spacing: 0) {
             collapsedLeftWingContent
@@ -511,14 +519,11 @@ public struct DynamicIslandContainerView: View {
         .background(notchShape.fill(Color.black))
         .clipShape(notchShape)
         .overlay(
-            notchShape
-                .inset(by: 0.5)
-                .stroke(
-                    increaseContrast
-                        ? DynamicIslandPalette.highContrastSurfaceStroke
-                        : DynamicIslandPalette.textPrimary.opacity(max(strokeOpacity, 0.16)),
-                    lineWidth: increaseContrast ? 1.5 : 1
-                )
+            OmniNotchEdgeLightOverlay(
+                shape: notchShape,
+                mode: edgeLightMode,
+                isHovered: isHovered
+            )
         )
     }
     
@@ -627,6 +632,9 @@ public struct DynamicIslandContainerView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
+        } else if !currentMarkState.isIdle && !meetingManager.isRecordingOrPaused {
+            let hasLeftWingLiveActivity = activeTimer != nil || activeMedia != nil || activeMeeting != nil
+            OmniNotchWingMicroBadge(state: currentMarkState, showMark: hasLeftWingLiveActivity)
         } else if let media = activeMedia {
             if media.playbackState == .playing {
                 HStack(spacing: 4) {
@@ -728,10 +736,7 @@ public struct DynamicIslandContainerView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
-            Circle()
-                .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
-                .frame(width: 5.5, height: 5.5)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            OmniNotchWingMicroBadge(state: currentMarkState, showMark: false)
         }
     }
     
@@ -762,6 +767,9 @@ public struct DynamicIslandContainerView: View {
     
     private var collapsedAccessibilityValue: String {
         var parts = [collapsedCompactText]
+        if controller.isFileDragHoveredOverNotch {
+            parts.append("Drop shelf ready")
+        }
         if meetingManager.isRecordingOrPaused {
             parts.append("Meeting recording \(meetingManager.state == .paused ? "paused" : "active") at \(meetingManager.formattedElapsedDuration)")
         }
@@ -796,78 +804,44 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var collapsedCompactText: String {
-        if activationEngine.isMuted {
+        switch currentMarkState {
+        case .muted:
             return "Muted"
-        } else if case .error = activationEngine.state {
-            return "Mic Error"
-        } else if isCursorDictating {
-            return "Dictating..."
-        } else if activationEngine.state == .awake {
-            return "Yes Boss"
-        } else if isVoiceRecording {
-            return "Listening..."
-        } else if policyGate.activeRequest != nil {
+        case .error:
+            if case .error = activationEngine.state {
+                return "Mic Error"
+            }
+            return "Error"
+        case .approvalRequired:
             return "Approval"
-        } else if viewModel.status != .idle || activationEngine.state == .processing {
+        case .dictating:
+            return "Dictating..."
+        case .awake:
+            return "Yes Boss"
+        case .listening:
+            return "Listening..."
+        case .thinking:
             return "Thinking..."
-        } else if activationEngine.isWakeWordEnabled {
-            let kw = activationEngine.wakeDetector.config.activeKeyword
-            return kw == "HEY NEXUS" ? "Hey Nexus" : (kw == "NEXUS" ? "Nexus" : "Dhuli")
-        } else {
+        case .idle(let wakeArmed):
+            if wakeArmed {
+                let kw = activationEngine.wakeDetector.config.activeKeyword
+                return kw == "HEY NEXUS" ? "Hey Nexus" : (kw == "NEXUS" ? "Nexus" : "Dhuli")
+            }
             return "OmniDesk"
         }
     }
     
-    @ViewBuilder
+    private var currentMarkState: OmniMarkState {
+        OmniMarkState.fromLiveSession(
+            viewModel: viewModel,
+            voiceService: voiceService,
+            activationEngine: activationEngine,
+            policyGate: policyGate
+        )
+    }
+
     private var collapsedStatusGlyph: some View {
-        if activationEngine.isMuted {
-            Image(systemName: "mic.slash.fill")
-                .foregroundColor(Color.omniRed)
-                .font(.system(size: 8.5, weight: .bold))
-        } else if case .error = activationEngine.state {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(Color.omniAmber)
-                .font(.system(size: 8.5, weight: .bold))
-        } else if activationEngine.state == .awake {
-            Image(systemName: "sparkles")
-                .foregroundColor(Color.omniAccent)
-                .font(.system(size: 8.5, weight: .bold))
-                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
-        } else if isVoiceRecording {
-            HStack(spacing: 1.5) {
-                ForEach(0..<3, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(Color.omniAccent)
-                        .frame(
-                            width: 2,
-                            height: reduceMotion
-                                ? CGFloat(5 + (index % 2) * 3)
-                                : max(4, CGFloat(liveAudioLevel * 16) + CGFloat(index * 2))
-                        )
-                }
-            }
-            .frame(height: 12)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: liveAudioLevel)
-            .accessibilityHidden(true)
-        } else if isCursorDictating {
-            Image(systemName: "text.cursor")
-                .foregroundColor(Color.omniAccent)
-                .font(.system(size: 8.5, weight: .bold))
-        } else if policyGate.activeRequest != nil {
-            Image(systemName: "exclamationmark.shield.fill")
-                .symbolRenderingMode(.multicolor)
-                .font(.system(size: 8.5, weight: .bold))
-        } else if activationEngine.isWakeWordEnabled {
-            Circle()
-                .fill(Color.omniAccent)
-                .frame(width: 5.5, height: 5.5)
-                .shadow(color: Color.omniAccent.opacity(0.8), radius: 3)
-        } else {
-            Circle()
-                .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
-                .frame(width: 5.5, height: 5.5)
-                .shadow(color: (viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber).opacity(0.6), radius: 2.5)
-        }
+        OmniMarkView(state: currentMarkState, size: 12, forceDarkSurface: true)
     }
     
     // MARK: - Expanded Island View
@@ -1066,10 +1040,18 @@ public struct DynamicIslandContainerView: View {
                     }
                 }) {
                     HStack(spacing: 4.5) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(isSelected ? Color.omniAccent : DynamicIslandPalette.textSecondary)
-                            .accessibilityHidden(true)
+                        if tab == .assistant {
+                            OmniMarkView(
+                                state: isSelected ? currentMarkState : .idle(wakeArmed: false),
+                                size: 11,
+                                forceDarkSurface: true
+                            )
+                        } else {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(isSelected ? Color.omniAccent : DynamicIslandPalette.textSecondary)
+                                .accessibilityHidden(true)
+                        }
                         
                         Text(tab.displayName)
                             .font(.system(size: 10.5, weight: isSelected ? .bold : .semibold, design: .rounded))
@@ -1146,18 +1128,16 @@ public struct DynamicIslandContainerView: View {
         let strokeWidth: CGFloat = increaseContrast ? 1.5 : 0.8
         return HStack {
             HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundColor(Color.omniAccent)
-                    .font(.system(size: 13, weight: .bold))
-                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && viewModel.status == .processing)
-                    .accessibilityHidden(true)
+                OmniMarkView(state: currentMarkState, size: 15, forceDarkSurface: true)
                 
                 Text(controller.hasNotch ? "OmniDesk" : "OmniDesk Assistant")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundColor(DynamicIslandPalette.textPrimary)
                     .lineLimit(1)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(controller.hasNotch ? "OmniDesk" : "OmniDesk Assistant")
+            .accessibilityValue(currentMarkState.accessibilityDescription)
             
             if controller.hasNotch {
                 Spacer()

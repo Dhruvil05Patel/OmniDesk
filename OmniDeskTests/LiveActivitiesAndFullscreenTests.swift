@@ -857,6 +857,71 @@ struct LiveActivitiesAndFullscreenTests {
             isOwnProcess: false
         ) == false)
 
+        // Desktop-Fill window below visible 33pt macOS menu bar on 1470x956 notched display
+        // (e.g. Ghostty at CG y=33, height=923 with visibleFrame.maxY=923) must yield 0 notch slack
+        // so it never falsely triggers fullscreen auto-hide and blocks notch hover.
+        let macBookFrame = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        let desktopFillWindow = CGRect(x: 0, y: 33, width: 1470, height: 923)
+        let desktopFillSlack = SystemFullscreenDetector.effectiveNotchSlack(
+            windowRectInCGCoords: desktopFillWindow,
+            screenFrame: macBookFrame,
+            visibleScreenMaxY: 923,
+            baseNotchHeight: 32,
+            primaryScreenMaxY: 956,
+            ownerPID: 500,
+            frontmostExternalPID: 500
+        )
+        #expect(desktopFillSlack == 0)
+        #expect(SystemFullscreenDetector.isWindowRectFullscreen(
+            windowRectInCGCoords: desktopFillWindow,
+            screenFrame: macBookFrame,
+            notchHeight: desktopFillSlack,
+            primaryScreenMaxY: 956,
+            isStandardLayerZero: true,
+            isOwnProcess: false
+        ) == false)
+
+        // Background non-frontmost window or OmniDesk frontmost (frontmostExternalPID == nil) yields 0 slack
+        #expect(SystemFullscreenDetector.effectiveNotchSlack(
+            windowRectInCGCoords: CGRect(x: 0, y: 32, width: 1470, height: 924),
+            screenFrame: macBookFrame,
+            visibleScreenMaxY: 923,
+            baseNotchHeight: 32,
+            primaryScreenMaxY: 956,
+            ownerPID: 500,
+            frontmostExternalPID: 999
+        ) == 0)
+        #expect(SystemFullscreenDetector.effectiveNotchSlack(
+            windowRectInCGCoords: CGRect(x: 0, y: 32, width: 1470, height: 924),
+            screenFrame: macBookFrame,
+            visibleScreenMaxY: 923,
+            baseNotchHeight: 32,
+            primaryScreenMaxY: 956,
+            ownerPID: 500,
+            frontmostExternalPID: nil
+        ) == 0)
+
+        // Actual below-notch fullscreen app (CG y=32, appKitTopY=924 > visibleMaxY=923) owned by frontmost PID keeps notch slack
+        let belowNotchFullscreenWindow = CGRect(x: 0, y: 32, width: 1470, height: 924)
+        let activeFullscreenSlack = SystemFullscreenDetector.effectiveNotchSlack(
+            windowRectInCGCoords: belowNotchFullscreenWindow,
+            screenFrame: macBookFrame,
+            visibleScreenMaxY: 923,
+            baseNotchHeight: 32,
+            primaryScreenMaxY: 956,
+            ownerPID: 500,
+            frontmostExternalPID: 500
+        )
+        #expect(activeFullscreenSlack == 32)
+        #expect(SystemFullscreenDetector.isWindowRectFullscreen(
+            windowRectInCGCoords: belowNotchFullscreenWindow,
+            screenFrame: macBookFrame,
+            notchHeight: activeFullscreenSlack,
+            primaryScreenMaxY: 956,
+            isStandardLayerZero: true,
+            isOwnProcess: false
+        ) == true)
+
         // FullscreenSpaceMonitor debounce & immediate refresh
         let mockDetector = MockFullscreenDetector(isFullscreen: true)
         let monitor = FullscreenSpaceMonitor(

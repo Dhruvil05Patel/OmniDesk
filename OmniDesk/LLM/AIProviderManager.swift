@@ -239,7 +239,7 @@ public final class AIProviderManager: ObservableObject {
         refreshKeychainPresence()
         if autoProbeOnInit {
             Task { [weak self] in
-                await self?.refreshEnvironmentStatus()
+                await self?.refreshEnvironmentStatus(probeInactiveLocalServers: false)
             }
         }
     }
@@ -343,16 +343,30 @@ public final class AIProviderManager: ObservableObject {
 
     // MARK: - Discovery & Connection Diagnostics
 
-    public func refreshEnvironmentStatus() async {
-        async let ollamaRefresh: Void = refreshOllamaModels()
-        async let lmRefresh: Void = refreshLMStudioModels()
+    public func refreshEnvironmentStatus(probeInactiveLocalServers: Bool = true) async {
+        let shouldProbeOllama = probeInactiveLocalServers
+            || config.activeProvider == .ollama
+            || config.offlineLocalOnlyMode
+            || config.routeSensitiveDataLocally
+        let shouldProbeLMStudio = probeInactiveLocalServers
+            || config.activeProvider == .lmStudio
+
         async let claudeProbe = ClaudeCodeCLITransport(
             configuredPath: config.claudeCLIPath,
             modelOverride: config.model(for: .claudeCodeCLI),
             commandRunner: commandRunner
         ).probeAvailability()
 
-        _ = await (ollamaRefresh, lmRefresh)
+        if shouldProbeOllama && shouldProbeLMStudio {
+            async let ollamaRefresh: Void = refreshOllamaModels()
+            async let lmRefresh: Void = refreshLMStudioModels()
+            _ = await (ollamaRefresh, lmRefresh)
+        } else if shouldProbeOllama {
+            await refreshOllamaModels()
+        } else if shouldProbeLMStudio {
+            await refreshLMStudioModels()
+        }
+
         claudeAvailability = await claudeProbe
     }
 

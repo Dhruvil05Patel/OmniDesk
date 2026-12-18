@@ -408,6 +408,10 @@ public nonisolated final class SystemTCCProber: TCCProbing, @unchecked Sendable 
     }
 
     private func checkAutomationStatus(bundleIdentifier: String, askUserIfNeeded: Bool) -> PermissionItemSnapshot {
+        // Avoid noisy AppleEvents procNotFound stderr logs during passive probes when the target app isn't running.
+        if !askUserIfNeeded && NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty {
+            return Self.mapAutomationStatus(-600)
+        }
         let descriptor = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier)
         guard let aeDesc = descriptor.aeDesc else {
             return PermissionItemSnapshot(domain: .automationMail, state: .notDetermined)
