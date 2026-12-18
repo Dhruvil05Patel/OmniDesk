@@ -389,31 +389,37 @@ public struct DynamicIslandContainerView: View {
     }
     
     // MARK: - Collapsed Notch Pill View
+
+    private var collapsedEdgeLightMode: OmniNotchEdgeLightMode {
+        OmniNotchEdgeLightMode.resolve(
+            markState: currentMarkState,
+            isHovered: isHovered,
+            isDragHovered: controller.isFileDragHoveredOverNotch,
+            isMeetingRecording: meetingManager.isRecordingOrPaused,
+            isMeetingPaused: meetingManager.state == .paused,
+            hasHardwareNotch: controller.hasNotch,
+            hasWings: controller.collapsedWingWidth > 0
+        )
+    }
     
     private var collapsedPillView: some View {
         let notchShape = DynamicIslandNotchShape(topCurveRadius: controller.hasNotch ? 2 : 4, bottomCornerRadius: controller.hasNotch ? 8 : 11)
-        let strokeOpacity: Double = {
-            if increaseContrast { return controller.hasNotch && controller.collapsedWingWidth <= 0 && !isHovered ? 0.24 : 0.45 }
-            if isHovered { return 0.28 }
-            return controller.hasNotch ? 0.0 : 0.14
-        }()
-        let pillStrokeColor = increaseContrast
-            ? DynamicIslandPalette.highContrastSurfaceStroke.opacity(strokeOpacity > 0 ? 1.0 : 0.0)
-            : DynamicIslandPalette.textPrimary.opacity(strokeOpacity)
-        let pillStrokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        let edgeLightMode = collapsedEdgeLightMode
         
         return ZStack {
             if controller.hasNotch {
                 if controller.collapsedWingWidth > 0 {
-                    collapsedNotchWingsView(notchShape: notchShape, strokeOpacity: strokeOpacity)
+                    collapsedNotchWingsView(notchShape: notchShape, edgeLightMode: edgeLightMode)
                 } else {
-                    // Hidden stealth cutout matching physical notch bounds until hovered or active
+                    // Hidden stealth cutout matching physical notch bounds until hovered, active, or Edge Light triggers
                     notchShape
                         .fill(Color.black)
                         .overlay(
-                            notchShape
-                                .inset(by: 0.5)
-                                .stroke(pillStrokeColor, lineWidth: pillStrokeWidth)
+                            OmniNotchEdgeLightOverlay(
+                                shape: notchShape,
+                                mode: edgeLightMode,
+                                isHovered: isHovered
+                            )
                         )
                 }
             } else {
@@ -458,9 +464,11 @@ public struct DynamicIslandContainerView: View {
                     notchShape
                         .fill(Color.black)
                         .overlay(
-                            notchShape
-                                .inset(by: 0.5)
-                                .stroke(pillStrokeColor, lineWidth: pillStrokeWidth)
+                            OmniNotchEdgeLightOverlay(
+                                shape: notchShape,
+                                mode: edgeLightMode,
+                                isHovered: isHovered
+                            )
                         )
                         .shadow(color: Color.black.opacity(0.4), radius: 2, y: 1)
                 )
@@ -488,7 +496,7 @@ public struct DynamicIslandContainerView: View {
         .accessibilityAddTraits(.isButton)
     }
     
-    private func collapsedNotchWingsView(notchShape: DynamicIslandNotchShape, strokeOpacity: Double) -> some View {
+    private func collapsedNotchWingsView(notchShape: DynamicIslandNotchShape, edgeLightMode: OmniNotchEdgeLightMode) -> some View {
         let centerNotchWidth = max(150, controller.activeNotchRect.width)
         return HStack(spacing: 0) {
             collapsedLeftWingContent
@@ -511,14 +519,11 @@ public struct DynamicIslandContainerView: View {
         .background(notchShape.fill(Color.black))
         .clipShape(notchShape)
         .overlay(
-            notchShape
-                .inset(by: 0.5)
-                .stroke(
-                    increaseContrast
-                        ? DynamicIslandPalette.highContrastSurfaceStroke
-                        : DynamicIslandPalette.textPrimary.opacity(max(strokeOpacity, 0.16)),
-                    lineWidth: increaseContrast ? 1.5 : 1
-                )
+            OmniNotchEdgeLightOverlay(
+                shape: notchShape,
+                mode: edgeLightMode,
+                isHovered: isHovered
+            )
         )
     }
     
@@ -627,6 +632,9 @@ public struct DynamicIslandContainerView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
+        } else if !currentMarkState.isIdle && !meetingManager.isRecordingOrPaused {
+            let hasLeftWingLiveActivity = activeTimer != nil || activeMedia != nil || activeMeeting != nil
+            OmniNotchWingMicroBadge(state: currentMarkState, showMark: hasLeftWingLiveActivity)
         } else if let media = activeMedia {
             if media.playbackState == .playing {
                 HStack(spacing: 4) {
@@ -728,10 +736,7 @@ public struct DynamicIslandContainerView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
-            Circle()
-                .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
-                .frame(width: 5.5, height: 5.5)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            OmniNotchWingMicroBadge(state: currentMarkState, showMark: false)
         }
     }
     
@@ -762,6 +767,9 @@ public struct DynamicIslandContainerView: View {
     
     private var collapsedAccessibilityValue: String {
         var parts = [collapsedCompactText]
+        if controller.isFileDragHoveredOverNotch {
+            parts.append("Drop shelf ready")
+        }
         if meetingManager.isRecordingOrPaused {
             parts.append("Meeting recording \(meetingManager.state == .paused ? "paused" : "active") at \(meetingManager.formattedElapsedDuration)")
         }
