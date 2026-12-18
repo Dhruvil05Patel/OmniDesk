@@ -6,11 +6,10 @@
 //
 
 import AppKit
-import SwiftUI
 
 /// Manages the system status bar item (`NSStatusItem`) providing quick menu access and fallback.
 @MainActor
-public final class MenuBarExtraController: NSObject {
+public final class MenuBarExtraController: NSObject, NSMenuDelegate {
     
     public static let shared = MenuBarExtraController()
     
@@ -25,8 +24,13 @@ public final class MenuBarExtraController: NSObject {
         
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "OmniDesk Assistant")
+            let brandImage = OmniBrandIconRenderer.menuBarTemplateImage()
+            brandImage.accessibilityDescription = "OmniDesk Assistant"
+            button.image = brandImage
+            button.imagePosition = .imageOnly
             button.toolTip = "OmniDesk Assistant (⌥ Space)"
+            button.setAccessibilityLabel("OmniDesk Assistant")
+            button.setAccessibilityHelp("Click to toggle Dynamic Island; right-click or Control-click for menu options")
             button.action = #selector(statusItemClicked(_:))
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -47,6 +51,7 @@ public final class MenuBarExtraController: NSObject {
     
     public func showContextMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
+        menu.delegate = self
         
         let toggleItem = NSMenuItem(title: "Toggle OmniDesk", action: #selector(toggleAssistant), keyEquivalent: " ")
         toggleItem.keyEquivalentModifierMask = [.option]
@@ -101,7 +106,12 @@ public final class MenuBarExtraController: NSObject {
         quitItem.target = self
         menu.addItem(quitItem)
         
-        statusItem?.popUpMenu(menu)
+        statusItem?.menu = menu
+        button.performClick(nil)
+    }
+
+    public func menuDidClose(_ menu: NSMenu) {
+        statusItem?.menu = nil
     }
     
     @objc private func toggleAssistant() {

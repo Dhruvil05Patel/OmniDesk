@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 struct DashboardView: View {
     
     @ObservedObject private var voiceService: VoiceService = .shared
+    @ObservedObject private var activationEngine: VoiceActivationEngine = .shared
     @ObservedObject private var viewModel: MainViewModel = .shared
     @ObservedObject private var themeManager = ThemeManager.shared
     @ObservedObject private var providerManager = AIProviderManager.shared
@@ -31,6 +32,15 @@ struct DashboardView: View {
     private var hasActiveLiveActivity: Bool {
         meetingManager.isRecordingOrPaused || timerManager.activeTimer != nil || mediaMonitor.nowPlaying?.isActive == true
     }
+
+    private var dashboardMarkState: OmniMarkState {
+        OmniMarkState.fromLiveSession(
+            viewModel: viewModel,
+            voiceService: voiceService,
+            activationEngine: activationEngine,
+            policyGate: policyGate
+        )
+    }
     
     var body: some View {
         let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
@@ -40,17 +50,16 @@ struct DashboardView: View {
             // Minimalist Top Window Bar (Includes space for macOS traffic lights)
             HStack(alignment: .center) {
                 HStack(spacing: 8) {
-                    Image(systemName: "sparkles")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(Color.omniAccent)
-                        .accessibilityHidden(true)
+                    OmniMarkView(state: dashboardMarkState, size: 16)
                     
                     Text("OmniDesk")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(Color.omniTextPrimary)
                         .tracking(0.3)
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("OmniDesk")
+                .accessibilityValue(dashboardMarkState.accessibilityDescription)
                 
                 Spacer()
                 
@@ -606,11 +615,10 @@ struct DashboardView: View {
             // Card Header
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 7) {
-                    Image(systemName: "sparkles")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Color.omniAccent)
-                        .accessibilityHidden(true)
+                    OmniMarkView(
+                        state: dashboardMarkState.isThinking ? .thinking : .idle(wakeArmed: false),
+                        size: 13
+                    )
                     
                     Text("Assistant Response")
                         .font(.system(size: 12, weight: .bold, design: .rounded))

@@ -796,78 +796,44 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var collapsedCompactText: String {
-        if activationEngine.isMuted {
+        switch currentMarkState {
+        case .muted:
             return "Muted"
-        } else if case .error = activationEngine.state {
-            return "Mic Error"
-        } else if isCursorDictating {
-            return "Dictating..."
-        } else if activationEngine.state == .awake {
-            return "Yes Boss"
-        } else if isVoiceRecording {
-            return "Listening..."
-        } else if policyGate.activeRequest != nil {
+        case .error:
+            if case .error = activationEngine.state {
+                return "Mic Error"
+            }
+            return "Error"
+        case .approvalRequired:
             return "Approval"
-        } else if viewModel.status != .idle || activationEngine.state == .processing {
+        case .dictating:
+            return "Dictating..."
+        case .awake:
+            return "Yes Boss"
+        case .listening:
+            return "Listening..."
+        case .thinking:
             return "Thinking..."
-        } else if activationEngine.isWakeWordEnabled {
-            let kw = activationEngine.wakeDetector.config.activeKeyword
-            return kw == "HEY NEXUS" ? "Hey Nexus" : (kw == "NEXUS" ? "Nexus" : "Dhuli")
-        } else {
+        case .idle(let wakeArmed):
+            if wakeArmed {
+                let kw = activationEngine.wakeDetector.config.activeKeyword
+                return kw == "HEY NEXUS" ? "Hey Nexus" : (kw == "NEXUS" ? "Nexus" : "Dhuli")
+            }
             return "OmniDesk"
         }
     }
     
-    @ViewBuilder
+    private var currentMarkState: OmniMarkState {
+        OmniMarkState.fromLiveSession(
+            viewModel: viewModel,
+            voiceService: voiceService,
+            activationEngine: activationEngine,
+            policyGate: policyGate
+        )
+    }
+
     private var collapsedStatusGlyph: some View {
-        if activationEngine.isMuted {
-            Image(systemName: "mic.slash.fill")
-                .foregroundColor(Color.omniRed)
-                .font(.system(size: 8.5, weight: .bold))
-        } else if case .error = activationEngine.state {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(Color.omniAmber)
-                .font(.system(size: 8.5, weight: .bold))
-        } else if activationEngine.state == .awake {
-            Image(systemName: "sparkles")
-                .foregroundColor(Color.omniAccent)
-                .font(.system(size: 8.5, weight: .bold))
-                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
-        } else if isVoiceRecording {
-            HStack(spacing: 1.5) {
-                ForEach(0..<3, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(Color.omniAccent)
-                        .frame(
-                            width: 2,
-                            height: reduceMotion
-                                ? CGFloat(5 + (index % 2) * 3)
-                                : max(4, CGFloat(liveAudioLevel * 16) + CGFloat(index * 2))
-                        )
-                }
-            }
-            .frame(height: 12)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: liveAudioLevel)
-            .accessibilityHidden(true)
-        } else if isCursorDictating {
-            Image(systemName: "text.cursor")
-                .foregroundColor(Color.omniAccent)
-                .font(.system(size: 8.5, weight: .bold))
-        } else if policyGate.activeRequest != nil {
-            Image(systemName: "exclamationmark.shield.fill")
-                .symbolRenderingMode(.multicolor)
-                .font(.system(size: 8.5, weight: .bold))
-        } else if activationEngine.isWakeWordEnabled {
-            Circle()
-                .fill(Color.omniAccent)
-                .frame(width: 5.5, height: 5.5)
-                .shadow(color: Color.omniAccent.opacity(0.8), radius: 3)
-        } else {
-            Circle()
-                .fill(viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber)
-                .frame(width: 5.5, height: 5.5)
-                .shadow(color: (viewModel.status == .idle ? Color.omniEmerald : Color.omniAmber).opacity(0.6), radius: 2.5)
-        }
+        OmniMarkView(state: currentMarkState, size: 12, forceDarkSurface: true)
     }
     
     // MARK: - Expanded Island View
@@ -1066,10 +1032,18 @@ public struct DynamicIslandContainerView: View {
                     }
                 }) {
                     HStack(spacing: 4.5) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(isSelected ? Color.omniAccent : DynamicIslandPalette.textSecondary)
-                            .accessibilityHidden(true)
+                        if tab == .assistant {
+                            OmniMarkView(
+                                state: isSelected ? currentMarkState : .idle(wakeArmed: false),
+                                size: 11,
+                                forceDarkSurface: true
+                            )
+                        } else {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(isSelected ? Color.omniAccent : DynamicIslandPalette.textSecondary)
+                                .accessibilityHidden(true)
+                        }
                         
                         Text(tab.displayName)
                             .font(.system(size: 10.5, weight: isSelected ? .bold : .semibold, design: .rounded))
@@ -1146,18 +1120,16 @@ public struct DynamicIslandContainerView: View {
         let strokeWidth: CGFloat = increaseContrast ? 1.5 : 0.8
         return HStack {
             HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundColor(Color.omniAccent)
-                    .font(.system(size: 13, weight: .bold))
-                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && viewModel.status == .processing)
-                    .accessibilityHidden(true)
+                OmniMarkView(state: currentMarkState, size: 15, forceDarkSurface: true)
                 
                 Text(controller.hasNotch ? "OmniDesk" : "OmniDesk Assistant")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundColor(DynamicIslandPalette.textPrimary)
                     .lineLimit(1)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(controller.hasNotch ? "OmniDesk" : "OmniDesk Assistant")
+            .accessibilityValue(currentMarkState.accessibilityDescription)
             
             if controller.hasNotch {
                 Spacer()
