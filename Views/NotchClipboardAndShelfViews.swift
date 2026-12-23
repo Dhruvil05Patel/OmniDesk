@@ -1424,73 +1424,15 @@ struct DynamicIslandNotchShelfView: View {
     // MARK: - Drop Zone Banner
 
     private func dropZoneBanner(isEmpty: Bool) -> some View {
-        let borderColor: Color = isDropActive
-            ? Color.omniAccent
-            : (increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.surfaceStroke)
-        let borderWidth: CGFloat = isDropActive
-            ? (increaseContrast ? 2.5 : 2.0)
-            : (increaseContrast ? 1.5 : 1.0)
-        let fillColor: Color = {
-            if reduceTransparency {
-                return DynamicIslandPalette.opaqueSurface
-            }
-            return isDropActive
-                ? Color.omniAccent.opacity(0.18)
-                : DynamicIslandPalette.inputFill
-        }()
-
-        return HStack(spacing: 10) {
-            Image(systemName: isDropActive ? "arrow.down.doc.fill" : "tray.and.arrow.down.fill")
-                .font(.system(size: isEmpty ? 18 : 14, weight: .semibold))
-                .foregroundColor(isDropActive ? Color.omniAccent : DynamicIslandPalette.textSecondary)
-                .frame(width: isEmpty ? 32 : 26, height: isEmpty ? 32 : 26)
-                .background(
-                    (isDropActive ? Color.omniAccent : DynamicIslandPalette.controlFill)
-                        .opacity(isDropActive ? 0.22 : 1.0)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(isDropActive ? "Release to Stage on Notch Shelf" : "Drop Files, Links, Images, or Snippets")
-                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                    .foregroundColor(DynamicIslandPalette.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Text(
-                    isEmpty
-                        ? "Drag anything from Finder, Safari, or screenshots here — drag out anytime without moving originals."
-                        : "Drop more items above, or drag staged files straight out to Finder, Mail, Slack, or Xcode."
-                )
-                .font(.system(size: 9.5))
-                .foregroundColor(DynamicIslandPalette.textSecondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, isEmpty ? 13 : 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(fillColor)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(
-                    borderColor,
-                    style: StrokeStyle(lineWidth: borderWidth, dash: [6, 4])
-                )
+        let previewIcons = Array(
+            shelfManager.items.prefix(3).map { ShelfIconCache.shared.icon(forFilePath: $0.fileURL.path) }
         )
-        .animation(
-            reduceMotion ? nil : .easeInOut(duration: 0.16),
-            value: isDropActive
+        return VellumPocketDropZone(
+            isEmpty: isEmpty,
+            isDropActive: isDropActive,
+            stagedCount: shelfManager.items.count,
+            previewIcons: previewIcons
         )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Notch Drop Shelf drop zone")
-        .accessibilityValue(isDropActive ? "Drop target active" : "\(shelfManager.items.count) items staged")
-        .accessibilityHint("Drag files, URLs, images, or text snippets here to stage them")
     }
 
     // MARK: - Shelf Toolbar (Drag All / Ask AI / Clear Shelf)
@@ -1664,9 +1606,6 @@ struct DynamicIslandNotchShelfView: View {
                 ForEach(items) { item in
                     ShelfItemRow(
                         item: item,
-                        increaseContrast: increaseContrast,
-                        reduceTransparency: reduceTransparency,
-                        reduceMotion: reduceMotion,
                         onAskAI: {
                             controller.pinExpansion()
                             viewModel.askAssistantAboutShelfItems(
@@ -1706,215 +1645,24 @@ struct DynamicIslandNotchShelfView: View {
 
 private struct ShelfItemRow: View {
     let item: NotchShelfItem
-    let increaseContrast: Bool
-    let reduceTransparency: Bool
-    let reduceMotion: Bool
     let onAskAI: () -> Void
     let onRevealInFinder: () -> Void
     let onRemove: () -> Void
 
-    @State private var isHovered: Bool = false
-
-    private var strokeColor: Color {
-        if isHovered {
-            return increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.surfaceStroke
-        }
-        return increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
-    }
-
-    private var strokeWidth: CGFloat {
-        increaseContrast ? 1.5 : 1.0
-    }
-
     var body: some View {
-        let exists = item.existsOnDisk
         let fileIcon = ShelfIconCache.shared.icon(forFilePath: item.fileURL.path)
 
-        HStack(spacing: 8) {
-            // Left Draggable Region (AppKit NSDraggingSource overlay kept clear of SwiftUI action buttons)
-            HStack(spacing: 8) {
-                Image(nsImage: fileIcon)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 28, height: 28)
-                    .opacity(exists ? 1.0 : 0.55)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayName)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundColor(exists ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    HStack(spacing: 5) {
-                        Text(item.kindBadge)
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundColor(DynamicIslandPalette.textPrimary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.omniAccent.opacity(0.20))
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule().stroke(
-                                    Color.omniAccent.opacity(increaseContrast ? 0.80 : 0.50),
-                                    lineWidth: increaseContrast ? 1.25 : 0.8
-                                )
-                            )
-
-                        if item.fileSizeBytes > 0 {
-                            Text(item.formattedFileSize)
-                                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundColor(DynamicIslandPalette.textSecondary)
-                        }
-
-                        if item.isTemporaryMaterializedFile {
-                            Text("Snippet")
-                                .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundColor(DynamicIslandPalette.textPrimary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Color.omniAmber.opacity(0.20))
-                                .clipShape(Capsule())
-                                .overlay(
-                                    Capsule().stroke(
-                                        Color.omniAmber.opacity(increaseContrast ? 0.80 : 0.50),
-                                        lineWidth: increaseContrast ? 1.25 : 0.8
-                                    )
-                                )
-                        }
-
-                        if !exists {
-                            Text("Missing")
-                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundColor(DynamicIslandPalette.textPrimary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Color.omniRed.opacity(0.20))
-                                .clipShape(Capsule())
-                                .overlay(
-                                    Capsule().stroke(
-                                        Color.omniRed.opacity(increaseContrast ? 0.80 : 0.50),
-                                        lineWidth: increaseContrast ? 1.25 : 0.8
-                                    )
-                                )
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .overlay {
-                if exists {
-                    ShelfDragSourceRepresentable(
-                        fileURLs: [item.fileURL],
-                        helpText: "Drag \(item.displayName) out to Finder, Mail, Slack, or Xcode"
-                    )
-                    .accessibilityHidden(true)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(item.displayName), \(item.kindBadge)")
-            .accessibilityValue(
-                [
-                    item.fileSizeBytes > 0 ? item.formattedFileSize : nil,
-                    exists ? "Ready to drag out" : "Missing on disk"
-                ]
-                .compactMap { $0 }
-                .joined(separator: ", ")
+        VellumShelfItemCard(
+            item: item,
+            fileIcon: fileIcon,
+            onAskAI: onAskAI,
+            onRevealInFinder: onRevealInFinder,
+            onRemove: onRemove
+        ) {
+            ShelfDragSourceRepresentable(
+                fileURLs: [item.fileURL],
+                helpText: "Drag \(item.displayName) out to Finder, Mail, Slack, or Xcode"
             )
-            .accessibilityHint("Drag this item out onto another app such as Finder, Mail, or Slack")
-
-            // Right Quick Action Buttons
-            HStack(spacing: 5) {
-                Button(action: onAskAI) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(Color.omniAccent)
-                            .accessibilityHidden(true)
-                        Text("Ask AI")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundColor(DynamicIslandPalette.textPrimary)
-                    }
-                    .padding(.horizontal, 7)
-                    .frame(minHeight: 24)
-                    .background(DynamicIslandPalette.controlFill)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(baseActionStroke, lineWidth: strokeWidth))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(OmniTactileButtonStyle())
-                .disabled(!exists)
-                .help("Ask OmniDesk Assistant about \(item.displayName)")
-                .accessibilityLabel("Ask AI about \(item.displayName)")
-                .accessibilityHint("Switches to Assistant and inspects this file")
-
-                Button(action: onRevealInFinder) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(exists ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textMuted)
-                        .frame(width: 24, height: 24)
-                        .background(DynamicIslandPalette.controlFill)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(baseActionStroke, lineWidth: strokeWidth))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(OmniTactileButtonStyle())
-                .disabled(!exists)
-                .help("Reveal \(item.displayName) in Finder")
-                .accessibilityLabel("Reveal \(item.displayName) in Finder")
-                .accessibilityHint("Opens a Finder window selecting this file")
-
-                Button(action: onRemove) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(Color.omniRed)
-                        .frame(width: 24, height: 24)
-                        .background(Color.omniRed.opacity(0.14))
-                        .clipShape(Circle())
-                        .overlay(
-                            Circle().stroke(
-                                Color.omniRed.opacity(increaseContrast ? 0.80 : 0.35),
-                                lineWidth: strokeWidth
-                            )
-                        )
-                        .contentShape(Circle())
-                }
-                .buttonStyle(OmniTactileButtonStyle())
-                .help("Remove \(item.displayName) from shelf")
-                .accessibilityLabel("Remove \(item.displayName)")
-                .accessibilityHint("Removes this item from the shelf without deleting original files")
-            }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(
-            reduceTransparency
-                ? DynamicIslandPalette.opaqueSurface
-                : (isHovered ? DynamicIslandPalette.controlFill : DynamicIslandPalette.inputFill)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(strokeColor, lineWidth: strokeWidth)
-        )
-        .onHover { hovering in
-            if reduceMotion {
-                isHovered = hovering
-            } else {
-                withAnimation(.easeInOut(duration: 0.12)) {
-                    isHovered = hovering
-                }
-            }
-        }
-    }
-
-    private var baseActionStroke: Color {
-        increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
     }
 }
