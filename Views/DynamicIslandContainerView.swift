@@ -1411,85 +1411,14 @@ public struct DynamicIslandContainerView: View {
         let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
         
         return VStack(spacing: 10) {
-            // Live Voice Visualizer Bar
-            HStack(spacing: 8) {
-                Button(action: toggleVoiceRecording) {
-                    HStack(spacing: 6) {
-                        Image(systemName: isVoiceRecording ? "stop.circle.fill" : "mic.fill")
-                            .foregroundColor(isVoiceRecording ? Color.omniRed : Color.omniAccent)
-                            .font(.system(size: 14))
-                            .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && isVoiceRecording)
-                            .accessibilityHidden(true)
-                        
-                        Text(isVoiceRecording ? "Stop Speaking" : "Click to Speak")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(DynamicIslandPalette.textPrimary)
-                        
-                        if isVoiceRecording {
-                            HStack(spacing: 2) {
-                                ForEach(0..<4, id: \.self) { idx in
-                                    RoundedRectangle(cornerRadius: 1)
-                                        .fill(Color.omniRed)
-                                        .frame(
-                                            width: 2,
-                                            height: reduceMotion
-                                                ? CGFloat(6 + (idx % 2) * 4)
-                                                : max(4, CGFloat(liveAudioLevel * 16) + CGFloat(idx * 2))
-                                        )
-                                }
-                            }
-                            .frame(height: 14)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: liveAudioLevel)
-                            .accessibilityHidden(true)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 28)
-                    .background(isVoiceRecording ? Color.omniRed.opacity(0.18) : DynamicIslandPalette.controlFill)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(isVoiceRecording ? Color.omniRed.opacity(increaseContrast ? 0.85 : 0.55) : baseStrokeColor, lineWidth: strokeWidth)
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(OmniTactileButtonStyle())
-                .accessibilityLabel(isVoiceRecording ? "Stop speaking" : "Click to speak")
-                .accessibilityValue(isVoiceRecording ? "Recording voice command" : "Idle")
-                .accessibilityHint(isVoiceRecording ? "Stops recording and processes your command" : "Starts voice command capture")
-                
-                Spacer()
-                
-                // Status indicator
-                if !statusMessage.isEmpty {
-                    HStack(spacing: 5) {
-                        if viewModel.status == .processing {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.75)
-                        } else if isCursorDictating {
-                            Circle()
-                                .fill(Color.omniAccent)
-                                .frame(width: 5.5, height: 5.5)
-                        }
-                        Text(statusMessage)
-                            .font(.system(size: 10, weight: isCursorDictating ? .semibold : .medium))
-                            .foregroundColor(isCursorDictating ? Color.omniAccent : DynamicIslandPalette.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .padding(.horizontal, isCursorDictating ? 8 : 0)
-                    .padding(.vertical, isCursorDictating ? 3 : 0)
-                    .background(isCursorDictating ? Color.omniAccent.opacity(0.14) : Color.clear)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(isCursorDictating ? Color.omniAccent.opacity(increaseContrast ? 0.75 : 0.45) : Color.clear, lineWidth: strokeWidth)
-                    )
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(statusMessage)
-                }
-            }
+            // Relay Frosted Voice Capture & Semantic Status Strip
+            RelayHUDVoiceStrip(
+                isRecording: isVoiceRecording,
+                audioLevel: liveAudioLevel,
+                markState: currentMarkState,
+                statusMessage: statusMessage,
+                onToggleRecording: toggleVoiceRecording
+            )
             
             // Context, One-Shot OCR, Dictation & Quick Focus Controls
             contextControlsBar
@@ -1585,16 +1514,7 @@ public struct DynamicIslandContainerView: View {
             
             // Active Voice Transcript Preview
             if !voiceService.recognizedText.isEmpty {
-                Text("\"\(voiceService.recognizedText)\"")
-                    .font(.system(size: 10.5, design: .rounded))
-                    .foregroundColor(DynamicIslandPalette.textSecondary)
-                    .italic()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(7)
-                    .background(DynamicIslandPalette.inputFill)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(baseStrokeColor, lineWidth: strokeWidth))
-                    .accessibilityLabel("Live voice transcript: \(voiceService.recognizedText)")
+                RelayTranscriptSurface(transcript: voiceService.recognizedText)
             }
             
             // Compact Tool Execution Trace Strip
