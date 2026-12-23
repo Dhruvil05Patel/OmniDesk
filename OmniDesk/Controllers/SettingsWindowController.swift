@@ -17,21 +17,22 @@ public final class SettingsWindowController: NSWindowController {
     
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 456, height: 540),
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 580),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "OmniDesk Settings"
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 440, height: 480)
-        window.maxSize = NSSize(width: 560, height: 760)
         window.appearance = ThemeManager.shared.targetNSAppearance
         
         let hosting = NSHostingController(rootView: SettingsView())
-        hosting.sizingOptions = [.preferredContentSize]
+        hosting.sizingOptions = [.minSize, .preferredContentSize]
         window.contentViewController = hosting
-        window.setContentSize(NSSize(width: 456, height: 540))
+        window.contentMinSize = NSSize(width: 660, height: 500)
+        window.minSize = NSSize(width: 660, height: 500)
+        window.maxSize = NSSize(width: 920, height: 840)
+        window.setContentSize(NSSize(width: 720, height: 580))
         window.center()
         
         super.init(window: window)
@@ -46,8 +47,12 @@ public final class SettingsWindowController: NSWindowController {
         guard let window = self.window else { return }
         DynamicIslandPanelController.shared.setExpanded(false, reason: .collapsed)
         window.appearance = ThemeManager.shared.targetNSAppearance
-        if window.frame.height < 480 || window.frame.width < 440 {
-            window.setContentSize(NSSize(width: 456, height: 540))
+        if window.minSize.width < 660 || window.minSize.height < 500 {
+            window.contentMinSize = NSSize(width: 660, height: 500)
+            window.minSize = NSSize(width: 660, height: 500)
+        }
+        if window.frame.height < 500 || window.frame.width < 660 {
+            window.setContentSize(NSSize(width: 720, height: 580))
         }
         window.center()
         NSApp.activate(ignoringOtherApps: true)

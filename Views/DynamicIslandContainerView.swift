@@ -1014,90 +1014,35 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var islandTabSwitcher: some View {
-        let strokeColor = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
-        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
-        
-        return HStack(spacing: 6) {
-            ForEach(availableIslandTabs) { tab in
-                let isSelected = (controller.activeIslandTab == tab)
-                let badgeCount: Int = {
-                    switch tab {
-                    case .assistant: return 0
-                    case .meetings: return meetingManager.savedNotes.count
-                    case .clipboard: return clipboardManager.entries.count
-                    case .shelf: return shelfManager.items.count
-                    }
-                }()
-                
-                Button(action: {
+        let badgeCounts: [DynamicIslandTab: Int] = [
+            .assistant: 0,
+            .meetings: meetingManager.savedNotes.count,
+            .clipboard: clipboardManager.entries.count,
+            .shelf: shelfManager.items.count
+        ]
+
+        return HStack(spacing: 0) {
+            InletTabSwitcherView(
+                tabs: availableIslandTabs,
+                selectedTab: controller.activeIslandTab,
+                markState: currentMarkState,
+                badgeCounts: badgeCounts,
+                helpText: tabHelpText(for:),
+                accessibilityValue: { tab, isSelected, count in
+                    tabAccessibilityValue(tab: tab, isSelected: isSelected, count: count)
+                },
+                onSelect: { tab in
                     controller.pinExpansion()
                     if reduceMotion {
                         controller.activeIslandTab = tab
                     } else {
-                        withAnimation(.easeInOut(duration: 0.16)) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                             controller.activeIslandTab = tab
                         }
                     }
-                }) {
-                    HStack(spacing: 4.5) {
-                        if tab == .assistant {
-                            OmniMarkView(
-                                state: isSelected ? currentMarkState : .idle(wakeArmed: false),
-                                size: 11,
-                                forceDarkSurface: true
-                            )
-                        } else {
-                            Image(systemName: tab.iconName)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(isSelected ? Color.omniAccent : DynamicIslandPalette.textSecondary)
-                                .accessibilityHidden(true)
-                        }
-                        
-                        Text(tab.displayName)
-                            .font(.system(size: 10.5, weight: isSelected ? .bold : .semibold, design: .rounded))
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundColor(isSelected ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
-                        
-                        if badgeCount > 0 {
-                            Text("\(badgeCount)")
-                                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundColor(isSelected ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textMuted)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    isSelected
-                                        ? Color.omniAccent.opacity(0.28)
-                                        : DynamicIslandPalette.inputFill
-                                )
-                                .clipShape(Capsule())
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 26)
-                    .background(
-                        isSelected
-                            ? Color.omniAccent.opacity(reduceTransparency ? 0.30 : 0.20)
-                            : DynamicIslandPalette.controlFill
-                    )
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(
-                                isSelected ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.72) : strokeColor,
-                                lineWidth: strokeWidth
-                            )
-                    )
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(OmniTactileButtonStyle())
-                .help(tabHelpText(for: tab))
-                .accessibilityLabel("\(tab.displayName) tab")
-                .accessibilityValue(tabAccessibilityValue(tab: tab, isSelected: isSelected, count: badgeCount))
-                .accessibilityHint("Switches the Dynamic Island view to \(tab.displayName)")
-                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            }
-            
+            )
+
             Spacer(minLength: 0)
         }
     }
@@ -1120,7 +1065,8 @@ public struct DynamicIslandContainerView: View {
         guard count > 0, tab != .assistant else {
             return stateText
         }
-        return "\(stateText), \(count) items"
+        let unit = (count == 1) ? "item" : "items"
+        return "\(stateText), \(count) \(unit)"
     }
     
     private var headerBar: some View {
@@ -1465,85 +1411,14 @@ public struct DynamicIslandContainerView: View {
         let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
         
         return VStack(spacing: 10) {
-            // Live Voice Visualizer Bar
-            HStack(spacing: 8) {
-                Button(action: toggleVoiceRecording) {
-                    HStack(spacing: 6) {
-                        Image(systemName: isVoiceRecording ? "stop.circle.fill" : "mic.fill")
-                            .foregroundColor(isVoiceRecording ? Color.omniRed : Color.omniAccent)
-                            .font(.system(size: 14))
-                            .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && isVoiceRecording)
-                            .accessibilityHidden(true)
-                        
-                        Text(isVoiceRecording ? "Stop Speaking" : "Click to Speak")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(DynamicIslandPalette.textPrimary)
-                        
-                        if isVoiceRecording {
-                            HStack(spacing: 2) {
-                                ForEach(0..<4, id: \.self) { idx in
-                                    RoundedRectangle(cornerRadius: 1)
-                                        .fill(Color.omniRed)
-                                        .frame(
-                                            width: 2,
-                                            height: reduceMotion
-                                                ? CGFloat(6 + (idx % 2) * 4)
-                                                : max(4, CGFloat(liveAudioLevel * 16) + CGFloat(idx * 2))
-                                        )
-                                }
-                            }
-                            .frame(height: 14)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: liveAudioLevel)
-                            .accessibilityHidden(true)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 28)
-                    .background(isVoiceRecording ? Color.omniRed.opacity(0.18) : DynamicIslandPalette.controlFill)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(isVoiceRecording ? Color.omniRed.opacity(increaseContrast ? 0.85 : 0.55) : baseStrokeColor, lineWidth: strokeWidth)
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(OmniTactileButtonStyle())
-                .accessibilityLabel(isVoiceRecording ? "Stop speaking" : "Click to speak")
-                .accessibilityValue(isVoiceRecording ? "Recording voice command" : "Idle")
-                .accessibilityHint(isVoiceRecording ? "Stops recording and processes your command" : "Starts voice command capture")
-                
-                Spacer()
-                
-                // Status indicator
-                if !statusMessage.isEmpty {
-                    HStack(spacing: 5) {
-                        if viewModel.status == .processing {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.75)
-                        } else if isCursorDictating {
-                            Circle()
-                                .fill(Color.omniAccent)
-                                .frame(width: 5.5, height: 5.5)
-                        }
-                        Text(statusMessage)
-                            .font(.system(size: 10, weight: isCursorDictating ? .semibold : .medium))
-                            .foregroundColor(isCursorDictating ? Color.omniAccent : DynamicIslandPalette.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .padding(.horizontal, isCursorDictating ? 8 : 0)
-                    .padding(.vertical, isCursorDictating ? 3 : 0)
-                    .background(isCursorDictating ? Color.omniAccent.opacity(0.14) : Color.clear)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(isCursorDictating ? Color.omniAccent.opacity(increaseContrast ? 0.75 : 0.45) : Color.clear, lineWidth: strokeWidth)
-                    )
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(statusMessage)
-                }
-            }
+            // Relay Frosted Voice Capture & Semantic Status Strip
+            RelayHUDVoiceStrip(
+                isRecording: isVoiceRecording,
+                audioLevel: liveAudioLevel,
+                markState: currentMarkState,
+                statusMessage: statusMessage,
+                onToggleRecording: toggleVoiceRecording
+            )
             
             // Context, One-Shot OCR, Dictation & Quick Focus Controls
             contextControlsBar
@@ -1639,16 +1514,7 @@ public struct DynamicIslandContainerView: View {
             
             // Active Voice Transcript Preview
             if !voiceService.recognizedText.isEmpty {
-                Text("\"\(voiceService.recognizedText)\"")
-                    .font(.system(size: 10.5, design: .rounded))
-                    .foregroundColor(DynamicIslandPalette.textSecondary)
-                    .italic()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(7)
-                    .background(DynamicIslandPalette.inputFill)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(baseStrokeColor, lineWidth: strokeWidth))
-                    .accessibilityLabel("Live voice transcript: \(voiceService.recognizedText)")
+                RelayTranscriptSurface(transcript: voiceService.recognizedText)
             }
             
             // Compact Tool Execution Trace Strip
@@ -2660,88 +2526,20 @@ extension AgentToolTraceStep {
     }
 }
 
-/// Reusable horizontal capsule strip summarizing tool execution steps across HUD and Dashboard surfaces.
+/// Reusable horizontal workflow node strip summarizing tool execution steps across HUD and Dashboard surfaces.
 struct AgentToolTraceStrip: View {
     enum Style {
         case dynamicIsland
         case dashboard
-        
-        var labelColor: Color {
-            switch self {
-            case .dynamicIsland: return DynamicIslandPalette.textPrimary
-            case .dashboard: return Color.omniTextPrimary
-            }
-        }
-        
-        var durationColor: Color {
-            switch self {
-            case .dynamicIsland: return DynamicIslandPalette.textMuted
-            case .dashboard: return Color.omniTextSecondary
-            }
-        }
-        
-        func pillFill(success: Bool) -> Color {
-            if !success {
-                return Color.omniRed.opacity(self == .dynamicIsland ? 0.14 : 0.10)
-            }
-            switch self {
-            case .dynamicIsland: return DynamicIslandPalette.controlFill
-            case .dashboard: return Color.omniPillBackground
-            }
-        }
-        
-        func pillStroke(success: Bool, increaseContrast: Bool = false) -> Color {
-            if !success {
-                return Color.omniRed.opacity(increaseContrast ? 0.85 : 0.45)
-            }
-            switch self {
-            case .dynamicIsland:
-                return increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
-            case .dashboard:
-                return increaseContrast ? Color.omniBorderHover : Color.omniBorder
-            }
-        }
     }
-    
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     let steps: [AgentToolTraceStep]
     let style: Style
-    
+
     var body: some View {
-        let increaseContrast = (colorSchemeContrast == .increased)
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(steps) { step in
-                    HStack(spacing: 5) {
-                        Image(systemName: step.success ? "checkmark.circle.fill" : "xmark.circle.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(step.success ? Color.omniEmerald : Color.omniRed)
-                        
-                        Text(step.readableConnectorLabel)
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundColor(style.labelColor)
-                            .lineLimit(1)
-                        
-                        Text(step.formattedDurationText)
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .foregroundColor(style.durationColor)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(style.pillFill(success: step.success))
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(style.pillStroke(success: step.success, increaseContrast: increaseContrast), lineWidth: increaseContrast ? 1.5 : 1)
-                    )
-                    .help("\(step.toolName) — \(step.summary)")
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(step.readableConnectorLabel), \(step.success ? "succeeded" : "failed") in \(step.formattedDurationText)")
-                    .accessibilityHint(step.summary)
-                }
-            }
-            .padding(.vertical, 1)
-        }
+        ObsidianNodeTraceStrip(
+            steps: steps,
+            style: style == .dynamicIsland ? .dynamicIsland : .dashboard
+        )
     }
 }

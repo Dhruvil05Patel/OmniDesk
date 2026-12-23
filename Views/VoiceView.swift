@@ -11,10 +11,14 @@ struct VoiceView: View {
     @ObservedObject var voiceService: VoiceService
     @ObservedObject private var activationEngine: VoiceActivationEngine = .shared
     @ObservedObject private var providerManager: AIProviderManager = .shared
+    @ObservedObject private var viewModel: MainViewModel = .shared
+    @ObservedObject private var policyGate: SafetyPolicyGate = .shared
     var isShortcutsDisabled: Bool = false
     let onCommitTranscript: (String) -> Void
     
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isHoveringMic: Bool = false
     
@@ -29,6 +33,25 @@ struct VoiceView: View {
     private var liveLevel: Float {
         max(voiceService.audioLevel, activationEngine.audioLevel)
     }
+
+    private var voiceMarkState: OmniMarkState {
+        if case .permissionDenied = voiceService.state {
+            return .error
+        }
+        return OmniMarkState.fromLiveSession(
+            viewModel: viewModel,
+            voiceService: voiceService,
+            activationEngine: activationEngine,
+            policyGate: policyGate
+        )
+    }
+
+    private var waveformTroughStroke: Color {
+        if isRecording {
+            return Color.omniRed.opacity(increaseContrast ? 0.85 : 0.45)
+        }
+        return increaseContrast ? Color.omniBorderHover : Color.omniBorder
+    }
     
     var body: some View {
         let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
@@ -37,13 +60,8 @@ struct VoiceView: View {
         VStack(spacing: 16) {
             // Header Bar
             HStack(alignment: .center) {
-                HStack(spacing: 6) {
-                    Image(systemName: "circle.fill")
-                        .font(.system(size: 7))
-                        .foregroundColor(statusDotColor)
-                        .shadow(color: isRecording ? Color.omniRed.opacity(0.8) : Color.omniEmerald.opacity(0.4), radius: 4)
-                        .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && isRecording)
-                        .accessibilityHidden(true)
+                HStack(spacing: 7) {
+                    OmniMarkView(state: voiceMarkState, size: 14)
                     
                     Text(statusText.uppercased())
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -77,19 +95,32 @@ struct VoiceView: View {
                 }
             }
             
-            // Ultra-Slim Minimalist Audio Waveform (decorative)
-            HStack(spacing: 5) {
-                ForEach(0..<15, id: \.self) { index in
-                    MinimalWaveformBar(
-                        level: liveLevel,
-                        index: index,
-                        isRecording: isRecording,
-                        reduceMotion: reduceMotion
-                    )
+            // Relay Cobalt-Indigo Audio Waveform Trough (decorative)
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.omniInputSurface)
+                if !reduceTransparency {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            (isRecording ? Color.omniRed : Color.omniAccent)
+                                .opacity(colorScheme == .dark ? 0.12 : 0.07)
+                        )
                 }
+                RelayWaveformVisualizer(
+                    level: liveLevel,
+                    isActive: isRecording,
+                    barCount: 17,
+                    barWidth: 3.0,
+                    barSpacing: 4.5,
+                    maxHeight: 28,
+                    activeColor: isRecording ? Color.omniRed : Color.omniAccent
+                )
             }
-            .frame(height: 28)
-            .padding(.vertical, 2)
+            .frame(height: 44)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(waveformTroughStroke, lineWidth: strokeWidth)
+            )
             .accessibilityHidden(true)
             
             // Live Transcription Surface
@@ -226,19 +257,6 @@ struct VoiceView: View {
         return activationEngine.lastErrorMessage
     }
     
-    private var statusDotColor: Color {
-        switch voiceService.state {
-        case .idle:
-            return Color.omniEmerald
-        case .idleListening:
-            return Color.omniAccent
-        case .recording:
-            return Color.omniRed
-        case .permissionDenied:
-            return Color.omniAmber
-        }
-    }
-    
     private var statusTextColor: Color {
         switch voiceService.state {
         case .idle, .idleListening:
@@ -261,41 +279,5 @@ struct VoiceView: View {
         case .permissionDenied(let msg):
             return msg
         }
-    }
-}
-
-// MARK: - Ultra-Slim Minimalist Audio Bar
-private struct MinimalWaveformBar: View {
-    let level: Float
-    let index: Int
-    let isRecording: Bool
-    let reduceMotion: Bool
-    
-    // Wave heights pattern for idle state
-    private let idleHeights: [CGFloat] = [4, 6, 10, 14, 8, 16, 12, 18, 14, 10, 16, 8, 12, 6, 4]
-    private let activeReducedHeights: [CGFloat] = [8, 14, 20, 12, 22, 16, 26, 18, 24, 14, 20, 10, 16, 12, 8]
-    
-    var computedHeight: CGFloat {
-        if !isRecording {
-            return idleHeights[index % idleHeights.count]
-        }
-        if reduceMotion {
-            return activeReducedHeights[index % activeReducedHeights.count]
-        }
-        let waveOffsets: [CGFloat] = [0.4, 0.7, 1.0, 1.3, 0.8, 1.5, 1.1, 0.9, 1.4, 1.0, 1.2, 0.7, 1.1, 0.6, 0.4]
-        let offset = waveOffsets[index % waveOffsets.count]
-        let baseHeight = CGFloat(level) * 28.0 * offset
-        return max(4, min(28, baseHeight))
-    }
-    
-    var body: some View {
-        RoundedRectangle(cornerRadius: 1, style: .continuous)
-            .fill(
-                isRecording
-                    ? Color.omniAccent
-                    : Color.omniTextMuted.opacity(0.35)
-            )
-            .frame(width: 2.5, height: computedHeight)
-            .animation(reduceMotion ? nil : .spring(response: 0.12, dampingFraction: 0.6), value: level)
     }
 }
