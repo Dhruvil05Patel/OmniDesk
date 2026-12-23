@@ -492,7 +492,7 @@ public struct NotchMeetingRecordingActivityCard: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 5) {
+                HStack(spacing: 7) {
                     Button(action: {
                         controller.pinExpansion()
                         meetingManager.addHighlightMarker()

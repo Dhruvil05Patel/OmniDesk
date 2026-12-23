@@ -346,7 +346,7 @@ struct DynamicIslandClipboardView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(DynamicIslandPalette.textMuted)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Circle())
                 }
                 .buttonStyle(OmniTactileButtonStyle())
@@ -371,7 +371,7 @@ struct DynamicIslandClipboardView: View {
 
     private var clearButtonsStrip: some View {
         let hasUnpinned = clipboardManager.entries.contains { !$0.isPinned }
-        return HStack(spacing: 5) {
+        return HStack(spacing: 7) {
             Button(action: {
                 controller.pinExpansion()
                 viewModel.clearClipboardHistory(includePinned: false)
@@ -426,9 +426,9 @@ struct DynamicIslandClipboardView: View {
     // MARK: - Filter Chips & Feedback Toast
 
     private func filterAndToastBar(matchingCount: Int) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 7) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
+                HStack(spacing: 7) {
                     ForEach(ClipboardFilterOption.allCases) { option in
                         let isSelected = (activeFilter == option)
                         Button(action: {
@@ -999,7 +999,7 @@ private struct ClipboardEntryRow: View {
             .accessibilityAddTraits(isSelected ? [.isSelected] : [])
 
             // Explicit Row Action Controls
-            HStack(spacing: 5) {
+            HStack(spacing: 7) {
                 Button(action: onCopy) {
                     HStack(spacing: 3.5) {
                         Image(systemName: "doc.on.doc")
@@ -1141,11 +1141,14 @@ private struct ClipboardEntryRow: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
-        .background(fillColor)
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(fillColor)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(strokeColor, lineWidth: strokeWidth)
+                .allowsHitTesting(false)
         )
         .onHover { hovering in
             if reduceMotion {
