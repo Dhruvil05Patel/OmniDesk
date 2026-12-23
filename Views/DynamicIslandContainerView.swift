@@ -1014,90 +1014,35 @@ public struct DynamicIslandContainerView: View {
     }
     
     private var islandTabSwitcher: some View {
-        let strokeColor = increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
-        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
-        
-        return HStack(spacing: 6) {
-            ForEach(availableIslandTabs) { tab in
-                let isSelected = (controller.activeIslandTab == tab)
-                let badgeCount: Int = {
-                    switch tab {
-                    case .assistant: return 0
-                    case .meetings: return meetingManager.savedNotes.count
-                    case .clipboard: return clipboardManager.entries.count
-                    case .shelf: return shelfManager.items.count
-                    }
-                }()
-                
-                Button(action: {
+        let badgeCounts: [DynamicIslandTab: Int] = [
+            .assistant: 0,
+            .meetings: meetingManager.savedNotes.count,
+            .clipboard: clipboardManager.entries.count,
+            .shelf: shelfManager.items.count
+        ]
+
+        return HStack(spacing: 0) {
+            InletTabSwitcherView(
+                tabs: availableIslandTabs,
+                selectedTab: controller.activeIslandTab,
+                markState: currentMarkState,
+                badgeCounts: badgeCounts,
+                helpText: tabHelpText(for:),
+                accessibilityValue: { tab, isSelected, count in
+                    tabAccessibilityValue(tab: tab, isSelected: isSelected, count: count)
+                },
+                onSelect: { tab in
                     controller.pinExpansion()
                     if reduceMotion {
                         controller.activeIslandTab = tab
                     } else {
-                        withAnimation(.easeInOut(duration: 0.16)) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                             controller.activeIslandTab = tab
                         }
                     }
-                }) {
-                    HStack(spacing: 4.5) {
-                        if tab == .assistant {
-                            OmniMarkView(
-                                state: isSelected ? currentMarkState : .idle(wakeArmed: false),
-                                size: 11,
-                                forceDarkSurface: true
-                            )
-                        } else {
-                            Image(systemName: tab.iconName)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(isSelected ? Color.omniAccent : DynamicIslandPalette.textSecondary)
-                                .accessibilityHidden(true)
-                        }
-                        
-                        Text(tab.displayName)
-                            .font(.system(size: 10.5, weight: isSelected ? .bold : .semibold, design: .rounded))
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundColor(isSelected ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textSecondary)
-                        
-                        if badgeCount > 0 {
-                            Text("\(badgeCount)")
-                                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundColor(isSelected ? DynamicIslandPalette.textPrimary : DynamicIslandPalette.textMuted)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    isSelected
-                                        ? Color.omniAccent.opacity(0.28)
-                                        : DynamicIslandPalette.inputFill
-                                )
-                                .clipShape(Capsule())
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 26)
-                    .background(
-                        isSelected
-                            ? Color.omniAccent.opacity(reduceTransparency ? 0.30 : 0.20)
-                            : DynamicIslandPalette.controlFill
-                    )
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(
-                                isSelected ? Color.omniAccent.opacity(increaseContrast ? 0.95 : 0.72) : strokeColor,
-                                lineWidth: strokeWidth
-                            )
-                    )
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(OmniTactileButtonStyle())
-                .help(tabHelpText(for: tab))
-                .accessibilityLabel("\(tab.displayName) tab")
-                .accessibilityValue(tabAccessibilityValue(tab: tab, isSelected: isSelected, count: badgeCount))
-                .accessibilityHint("Switches the Dynamic Island view to \(tab.displayName)")
-                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            }
-            
+            )
+
             Spacer(minLength: 0)
         }
     }
@@ -1120,7 +1065,8 @@ public struct DynamicIslandContainerView: View {
         guard count > 0, tab != .assistant else {
             return stateText
         }
-        return "\(stateText), \(count) items"
+        let unit = (count == 1) ? "item" : "items"
+        return "\(stateText), \(count) \(unit)"
     }
     
     private var headerBar: some View {
