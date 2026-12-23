@@ -11,6 +11,7 @@ struct TaskListView: View {
     @ObservedObject var viewModel: MainViewModel
     var onInputFocusChanged: ((Bool) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var newTaskTitle: String = ""
     @FocusState private var isInputFieldFocused: Bool
@@ -44,11 +45,13 @@ struct TaskListView: View {
                         .contentTransition(reduceMotion ? .identity : .numericText())
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: viewModel.tasks.count)
                         .foregroundColor(Color.omniTextPrimary)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Color.omniPillBackground)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(strokeColor, lineWidth: increaseContrast ? 1.0 : 0.0))
+                        .background(
+                            Capsule()
+                                .fill(reduceTransparency ? Color.omniCardSurface : Color.omniPillBackground)
+                        )
+                        .overlay(Capsule().stroke(strokeColor, lineWidth: strokeWidth))
                         .accessibilityLabel("\(viewModel.tasks.count) \(viewModel.tasks.count == 1 ? "task" : "tasks")")
                 }
                 
@@ -105,45 +108,61 @@ struct TaskListView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(Color.omniInputSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(reduceTransparency ? Color.omniCardSurface : Color.omniInputSurface)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .stroke(
-                        isInputFieldFocused ? Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.50) : strokeColor,
+                        isInputFieldFocused ? Color.omniAccent.opacity(increaseContrast ? 0.92 : 0.55) : strokeColor,
                         lineWidth: strokeWidth
                     )
+                    .allowsHitTesting(false)
             )
             
             // Task List or Empty State
             if viewModel.tasks.isEmpty {
                 VStack(spacing: 10) {
-                    Image(systemName: "tray")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 26, weight: .light))
-                        .foregroundColor(Color.omniTextMuted)
-                        .padding(.top, 14)
-                        .accessibilityHidden(true)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(reduceTransparency ? Color.omniCardSurface : Color.omniPillBackground)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(strokeColor, lineWidth: strokeWidth)
+                            )
+
+                        Image(systemName: "checklist.checked")
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(Color.omniAccent)
+                    }
+                    .frame(width: 40, height: 40)
+                    .padding(.top, 14)
+                    .accessibilityHidden(true)
                     
                     Text("No pending tasks")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(Color.omniTextSecondary)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundColor(Color.omniTextPrimary)
                     
                     Text("Speak into the mic or type above to queue tasks.")
                         .font(.system(size: 11))
-                        .foregroundColor(Color.omniTextMuted)
+                        .foregroundColor(Color.omniTextSecondary)
                         .padding(.bottom, 14)
                 }
                 .frame(maxWidth: .infinity)
-                .background(Color.omniInputSurface.opacity(0.5))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(reduceTransparency ? Color.omniCardSurface : Color.omniInputSurface.opacity(0.60))
+                )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(strokeColor, lineWidth: strokeWidth)
+                        .allowsHitTesting(false)
                 )
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 7) {
                         ForEach(viewModel.tasks) { task in
                             MinimalTaskRow(
                                 task: task,
@@ -152,7 +171,8 @@ struct TaskListView: View {
                             )
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 4)
                 }
                 .frame(maxHeight: 260)
             }
@@ -180,6 +200,8 @@ private struct MinimalTaskRow: View {
     let onDelete: () -> Void
     
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isHovered: Bool = false
     
@@ -188,73 +210,126 @@ private struct MinimalTaskRow: View {
     }
     
     var body: some View {
+        let strokeColor = increaseContrast ? Color.omniBorderHover : Color.omniBorder
+        let strokeWidth: CGFloat = increaseContrast ? 1.5 : 1.0
+        
         HStack(spacing: 10) {
             // Minimalist Radio Toggle
             Button(action: onToggle) {
                 Image(systemName: task.isCompleted ? "checkmark.circle.fill" : "circle")
                     .symbolRenderingMode(.hierarchical)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(task.isCompleted ? Color.omniEmerald : Color.omniTextMuted)
+                    .foregroundColor(task.isCompleted ? Color.omniEmerald : Color.omniTextSecondary)
                     .frame(width: 26, height: 26)
                     .contentShape(Circle())
             }
-            .buttonStyle(OmniTactileButtonStyle())
+            .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 13))
             .accessibilityLabel(task.title)
             .accessibilityValue(task.isCompleted ? "Completed" : "Incomplete")
             .accessibilityHint("Toggles completion status for this task")
             
-            // Title & Chips
-            VStack(alignment: .leading, spacing: 3) {
+            // Title & Micro-Pill Metadata
+            VStack(alignment: .leading, spacing: 4) {
                 Text(task.title)
-                    .font(.system(size: 13, weight: .regular))
+                    .font(.system(size: 13, weight: task.isCompleted ? .regular : .medium))
                     .strikethrough(task.isCompleted, color: Color.omniTextMuted)
                     .foregroundColor(task.isCompleted ? Color.omniTextMuted : Color.omniTextPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
                 
-                if task.date != nil || task.time != nil {
+                if task.date != nil || task.time != nil || (differentiateWithoutColor && task.isCompleted) {
                     HStack(spacing: 6) {
+                        if differentiateWithoutColor && task.isCompleted {
+                            Text("DONE")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(Color.omniTextPrimary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color.omniEmerald.opacity(reduceTransparency ? 0.24 : 0.14))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .stroke(Color.omniEmerald.opacity(increaseContrast ? 0.85 : 0.45), lineWidth: strokeWidth)
+                                )
+                        }
                         if let date = task.date {
-                            HStack(spacing: 3) {
+                            HStack(spacing: 4) {
                                 Image(systemName: "calendar")
-                                    .font(.system(size: 9))
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(Color.omniAccent)
+                                    .accessibilityHidden(true)
                                 Text(date)
+                                    .foregroundColor(Color.omniTextPrimary)
                             }
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundColor(Color.omniAccent)
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(reduceTransparency ? Color.omniCardSurface : Color.omniPillBackground)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .stroke(strokeColor, lineWidth: increaseContrast ? 1.25 : 0.75)
+                            )
                         }
                         if let time = task.time {
-                            HStack(spacing: 3) {
+                            HStack(spacing: 4) {
                                 Image(systemName: "clock")
-                                    .font(.system(size: 9))
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(Color.omniTextSecondary)
+                                    .accessibilityHidden(true)
                                 Text(time)
+                                    .foregroundColor(Color.omniTextSecondary)
                             }
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundColor(Color.omniTextSecondary)
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(reduceTransparency ? Color.omniCardSurface : Color.omniPillBackground)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .stroke(strokeColor, lineWidth: increaseContrast ? 1.25 : 0.75)
+                            )
                         }
                     }
                 }
             }
             
-            Spacer()
+            Spacer(minLength: 6)
             
-            // Persistently accessible delete action (visible without hover dependency)
+            // Persistently accessible delete action with WCAG 2.2 SC 1.4.11 resting contrast
             Button(action: onDelete) {
                 Image(systemName: "trash")
                     .symbolRenderingMode(.hierarchical)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundColor(Color.omniRed)
                     .frame(width: 26, height: 26)
                     .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 6))
-            .opacity(isHovered ? 1.0 : (increaseContrast ? 0.72 : 0.35))
+            .opacity(isHovered ? 1.0 : (increaseContrast ? 1.0 : 0.82))
             .help("Delete task")
             .accessibilityLabel("Delete task \(task.title)")
             .accessibilityHint("Removes this task from your list")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(isHovered ? Color.omniPillBackground : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(rowBackgroundFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(
+                    isHovered || increaseContrast ? strokeColor : strokeColor.opacity(0.45),
+                    lineWidth: increaseContrast ? 1.5 : 0.75
+                )
+                .allowsHitTesting(false)
+        )
         .accessibilityAction(named: "Delete task") {
             onDelete()
         }
@@ -263,5 +338,12 @@ private struct MinimalTaskRow: View {
                 isHovered = hovering
             }
         }
+    }
+    
+    private var rowBackgroundFill: Color {
+        if isHovered {
+            return reduceTransparency ? Color.omniCardSurface : Color.omniPillBackground
+        }
+        return reduceTransparency ? Color.omniCardSurface : Color.omniInputSurface.opacity(0.45)
     }
 }
