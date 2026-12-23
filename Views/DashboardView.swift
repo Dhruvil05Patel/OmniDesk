@@ -20,6 +20,10 @@ struct DashboardView: View {
     @ObservedObject private var timerManager: FocusTimerManager = .shared
     @ObservedObject private var mediaMonitor: MediaPlaybackMonitor = .shared
     @ObservedObject private var meetingManager: MeetingNotesManager = .shared
+    @ObservedObject private var calendarMonitor: CalendarCountdownMonitor = .shared
+    @ObservedObject private var shelfManager: NotchShelfManager = .shared
+    @ObservedObject private var clipboardManager: ClipboardHistoryManager = .shared
+    @ObservedObject private var panelController: DynamicIslandPanelController = .shared
     
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -141,6 +145,22 @@ struct DashboardView: View {
             // Main Content Area
             ScrollView {
                 VStack(spacing: 16) {
+                    // Grounded Today Contextual Overview Header
+                    let completedTaskCount = viewModel.tasks.filter(\.isCompleted).count
+                    let openTaskCount = max(0, viewModel.tasks.count - completedTaskCount)
+                    DashboardTodayHeader(
+                        openTaskCount: openTaskCount,
+                        completedTaskCount: completedTaskCount,
+                        nextMeeting: calendarMonitor.nextMeeting,
+                        countdownBadgeText: calendarMonitor.countdownBadgeText,
+                        shelfItemCount: shelfManager.items.count,
+                        clipboardEntryCount: clipboardManager.entries.count,
+                        isHUDExpanded: panelController.isExpanded,
+                        onToggleHUD: {
+                            DynamicIslandPanelController.shared.toggleExpanded()
+                        }
+                    )
+
                     // Status Alert Banner (Linear style subtle bar)
                     if viewModel.status != .idle {
                         HStack(spacing: 8) {
@@ -720,705 +740,44 @@ struct SettingsView: View {
     @ObservedObject private var whisperModelManager = WhisperKitModelManager.shared
     @ObservedObject private var providerManager = AIProviderManager.shared
     @State private var whisperConfig = WhisperKitEngine.shared.currentConfig()
+    @State private var selectedCategory: SettingsCategory
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isTaskInputFocused: Bool = false
+
+    init(initialCategory: SettingsCategory = .general) {
+        _selectedCategory = State(initialValue: initialCategory)
+    }
     
     private var increaseContrast: Bool {
         colorSchemeContrast == .increased
     }
     
     var body: some View {
-        ScrollView(showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 16) {
-                // Header
-                HStack {
-                    HStack(spacing: 8) {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(Color.omniAccent)
-                            .accessibilityHidden(true)
-                        
-                        Text("Settings & Customization")
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
-                            .foregroundColor(Color.omniTextPrimary)
-                    }
-                    
-                    Spacer()
-                    
-                    Button(action: closeSettings) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 16))
-                            .foregroundColor(Color.omniTextMuted)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(OmniTactileButtonStyle())
-                    .help("Close Settings")
-                    .accessibilityLabel("Close Settings")
-                    .accessibilityHint("Closes the Settings and Customization window")
-                }
-                
+        HStack(spacing: 0) {
+            SettingsSidebarRail(
+                selection: $selectedCategory,
+                offlinePrivacyLocked: providerManager.isOfflinePrivacyLocked
+            )
+
+            VStack(spacing: 0) {
+                settingsDetailHeader
+
                 Divider()
                     .background(Color.omniBorder)
-                
-                // Voice Activation & Wake Word Section
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "waveform.and.mic")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color.omniAccent)
-                        
-                        Text("VOICE ACTIVATION & WAKE WORD")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color.omniTextSecondary)
-                            .tracking(0.6)
-                    }
-                    
-                    // Enable Wake Word Toggle
-                    Toggle(isOn: $activationEngine.isWakeWordEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Always-On Wake Word (\"Nexus\")")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(Color.omniTextPrimary)
-                            Text("Hands-free voice trigger alongside ⌘⌥O hotkey")
-                                .font(.system(size: 10))
-                                .foregroundColor(Color.omniTextMuted)
-                        }
-                    }
-                    .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
-                    
-                    if activationEngine.isWakeWordEnabled {
-                        Divider()
-                            .background(Color.omniBorder)
-                        
-                        // Active Keyword Selection
-                        HStack {
-                            Text("Wake Phrase")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color.omniTextSecondary)
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { activationEngine.wakeDetector.config.activeKeyword },
-                                set: { activationEngine.setActiveKeywordPhrase($0) }
-                            )) {
-                                Text("Nexus").tag("NEXUS")
-                                Text("Hey Nexus").tag("HEY NEXUS")
-                                Text("Dhuli").tag("DHULI")
-                            }
-                            .pickerStyle(SegmentedPickerStyle())
-                            .frame(width: 200)
-                        }
-                        
-                        // Sensitivity Selection
-                        HStack {
-                            Text("Sensitivity")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color.omniTextSecondary)
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { activationEngine.wakeDetector.config.sensitivity },
-                                set: { activationEngine.setWakeWordSensitivity($0) }
-                            )) {
-                                ForEach(WakeWordSensitivity.allCases, id: \.self) { sens in
-                                    Text(sens.rawValue).tag(sens)
-                                }
-                            }
-                            .pickerStyle(SegmentedPickerStyle())
-                            .frame(width: 180)
-                        }
-                        
-                        // Acknowledgment Sound Selection
-                        HStack {
-                            Text("Spoken Reply")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color.omniTextSecondary)
-                            Spacer()
-                            Picker("", selection: $ackPlayer.selectedPhrase) {
-                                ForEach(WakeAcknowledgementPlayer.AckPhrase.allCases, id: \.self) { phrase in
-                                    Text(phrase.rawValue).tag(phrase)
-                                }
-                            }
-                            .pickerStyle(MenuPickerStyle())
-                            .frame(width: 120)
-                        }
-                        
-                        // Randomize toggle
-                        Toggle(isOn: $ackPlayer.randomizePhrase) {
-                            Text("Randomize Acknowledgement")
-                                .font(.system(size: 11))
-                                .foregroundColor(Color.omniTextSecondary)
-                        }
-                        .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
-                    }
-                    
-                    // Privacy disclosure note
-                    Text("OmniDesk processes audio 100% locally in-memory for wake detection. Audio is never recorded to disk or sent to the cloud. macOS displays an orange dot in the menu bar when active.")
-                        .font(.system(size: 9.5))
-                        .foregroundColor(Color.omniTextMuted)
-                        .lineSpacing(2)
-                        .padding(.top, 2)
-                }
-                .minimalCard(padding: 14, cornerRadius: 10)
-                
-                // Speech Recognition (STT) Section
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "captions.bubble.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color.omniAccent)
-                        
-                        Text("SPEECH RECOGNITION (STT)")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color.omniTextSecondary)
-                            .tracking(0.6)
-                    }
-                    
-                    // Engine Picker
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Engine")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color.omniTextSecondary)
-                            Text(whisperConfig.selectedEngine.summary)
-                                .font(.system(size: 9.5))
-                                .foregroundColor(Color.omniTextMuted)
-                        }
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { whisperConfig.selectedEngine },
-                            set: {
-                                whisperConfig.selectedEngine = $0
-                                WhisperKitEngine.shared.updateConfig(whisperConfig)
-                            }
-                        )) {
-                            ForEach(SpeechEngineType.allCases) { engine in
-                                Text(engine.rawValue).tag(engine)
-                            }
-                        }
-                        .pickerStyle(MenuPickerStyle())
-                        .frame(width: 220)
-                    }
-                    
-                    if whisperConfig.selectedEngine == .whisperKit {
-                        Divider()
-                            .background(Color.omniBorder)
-                        
-                        // Whisper Model Size
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Model Tier")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(Color.omniTextSecondary)
-                                Text(whisperConfig.modelTier.description)
-                                    .font(.system(size: 9.5))
-                                    .foregroundColor(Color.omniTextMuted)
-                            }
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { whisperConfig.modelTier },
-                                set: {
-                                    whisperConfig.modelTier = $0
-                                    WhisperKitEngine.shared.updateConfig(whisperConfig)
-                                    whisperModelManager.refreshStatus()
-                                }
-                            )) {
-                                ForEach(WhisperModelTier.allCases) { tier in
-                                    Text(tier.displayName).tag(tier)
-                                }
-                            }
-                            .pickerStyle(MenuPickerStyle())
-                            .frame(width: 200)
-                        }
 
-                        WhisperKitWeightsManagerRow(selectedTier: whisperConfig.modelTier)
-                        
-                        // Whisper Language Option
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Language Target")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(Color.omniTextSecondary)
-                                Text("Select Auto for seamless Hinglish code-switching")
-                                    .font(.system(size: 9.5))
-                                    .foregroundColor(Color.omniTextMuted)
-                            }
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { whisperConfig.languageOption },
-                                set: {
-                                    whisperConfig.languageOption = $0
-                                    WhisperKitEngine.shared.updateConfig(whisperConfig)
-                                }
-                            )) {
-                                ForEach(WhisperLanguageOption.allCases) { lang in
-                                    Text(lang.displayName).tag(lang)
-                                }
-                            }
-                            .pickerStyle(MenuPickerStyle())
-                            .frame(width: 200)
-                        }
-                        
-                        // Fallback toggle
-                        Toggle(isOn: Binding(
-                            get: { whisperConfig.fallbackToSystemSpeech },
-                            set: {
-                                whisperConfig.fallbackToSystemSpeech = $0
-                                WhisperKitEngine.shared.updateConfig(whisperConfig)
-                            }
-                        )) {
-                            Text("Fallback to System Speech if Unparsed")
-                                .font(.system(size: 11))
-                                .foregroundColor(Color.omniTextSecondary)
-                        }
-                        .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+                ScrollView(showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        detailContent(for: selectedCategory)
                     }
-                    
-                    // Offline privacy disclosure
-                    HStack(spacing: 5) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 9.5))
-                            .foregroundColor(Color.omniAccent)
-                            .accessibilityHidden(true)
-                        Text(whisperConfig.selectedEngine == .whisperKit
-                             ? (whisperModelManager.downloadedTiers.contains(whisperConfig.modelTier) || WhisperKitEngine.shared.hasModelWeightsLoaded
-                                ? "100% On-Device: Audio is tokenized in local RAM via Apple Neural Engine (ANE). Zero bytes sent to cloud."
-                                : "Local Whisper weights not downloaded yet — automatically using Apple System Speech until downloaded above.")
-                             : "Native Apple Speech recognition active. On-device or Siri dictation depending on macOS locale availability.")
-                            .font(.system(size: 9.5))
-                            .foregroundColor(Color.omniTextMuted)
-                            .lineSpacing(2)
-                    }
-                    .padding(.top, 2)
-                    .accessibilityElement(children: .combine)
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .minimalCard(padding: 14, cornerRadius: 10)
-                
-                // Audio & Voice Output (TTS) Section
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "speaker.wave.2.bubble.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color.omniAccent)
-                        
-                        Text("AUDIO & VOICE OUTPUT (TTS)")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color.omniTextSecondary)
-                            .tracking(0.6)
-                    }
-                    
-                    // Dynamic Voice Feedback Toggle
-                    Toggle(isOn: Binding(
-                        get: { ackPlayer.ttsConfig.isVoiceFeedbackEnabled },
-                        set: {
-                            var cfg = ackPlayer.ttsConfig
-                            cfg.isVoiceFeedbackEnabled = $0
-                            ackPlayer.updateTTSConfig(cfg)
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Spoken Task Feedback")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(Color.omniTextPrimary)
-                            Text("Vocalizes action results and task confirmations aloud")
-                                .font(.system(size: 10))
-                                .foregroundColor(Color.omniTextMuted)
-                        }
-                    }
-                    .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
-                    
-                    if ackPlayer.ttsConfig.isVoiceFeedbackEnabled {
-                        Divider()
-                            .background(Color.omniBorder)
-                        
-                        if providerManager.config.offlineLocalOnlyMode {
-                            HStack(spacing: 5) {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundColor(Color.omniEmerald)
-                                    .accessibilityHidden(true)
-                                Text("Offline Local Lock active — voice feedback uses 100% offline Apple Natural speech instead of Groq Orpheus.")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundColor(Color.omniEmerald)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .accessibilityElement(children: .combine)
-                        }
-
-                        // Voice Engine Picker (Auto / Groq Orpheus / Apple Natural)
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Voice Engine")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(Color.omniTextSecondary)
-                                Text(ttsProviderModeSummary(ackPlayer.ttsConfig.providerMode))
-                                    .font(.system(size: 9.5))
-                                    .foregroundColor(Color.omniTextMuted)
-                            }
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { ackPlayer.ttsConfig.providerMode },
-                                set: {
-                                    var cfg = ackPlayer.ttsConfig
-                                    cfg.providerMode = $0
-                                    ackPlayer.updateTTSConfig(cfg)
-                                }
-                            )) {
-                                ForEach(TTSProviderMode.allCases) { mode in
-                                    Text(ttsProviderModeLabel(mode)).tag(mode)
-                                }
-                            }
-                            .pickerStyle(MenuPickerStyle())
-                            .frame(width: 220)
-                            .accessibilityLabel("Voice Engine")
-                            .accessibilityHint("Selects between Groq Orpheus neural voice, offline Apple natural voice, or automatic fallback")
-                        }
-                        
-                        if ackPlayer.ttsConfig.providerMode != .appleSystem {
-                            // Orpheus Persona Picker
-                            HStack {
-                                Text("Orpheus Persona")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(Color.omniTextSecondary)
-                                Spacer()
-                                Picker("", selection: Binding(
-                                    get: {
-                                        let current = ackPlayer.ttsConfig.orpheusVoiceName
-                                        return TTSVoiceConfig.defaultOrpheusVoices.contains(current) ? current : "troy"
-                                    },
-                                    set: {
-                                        var cfg = ackPlayer.ttsConfig
-                                        cfg.orpheusVoiceName = $0
-                                        ackPlayer.updateTTSConfig(cfg)
-                                    }
-                                )) {
-                                    ForEach(TTSVoiceConfig.defaultOrpheusVoices, id: \.self) { voice in
-                                        Text(voice.capitalized).tag(voice)
-                                    }
-                                }
-                                .pickerStyle(MenuPickerStyle())
-                                .frame(width: 220)
-                                .accessibilityLabel("Orpheus Persona")
-                                .accessibilityHint("Selects the Groq Orpheus speaking voice persona")
-                            }
-                            
-                            if ackPlayer.orpheusTermsRequired {
-                                HStack(alignment: .center, spacing: 8) {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(Color.omniAmber)
-                                    
-                                    Text("Accept Groq Orpheus terms once in Groq Console to activate cloud neural speech. Apple Natural is used meanwhile.")
-                                        .font(.system(size: 9.5))
-                                        .foregroundColor(Color.omniTextSecondary)
-                                        .lineSpacing(1.5)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    
-                                    Spacer(minLength: 4)
-                                    
-                                    Button(action: openOrpheusTermsConsole) {
-                                        HStack(spacing: 3) {
-                                            Text("Accept Terms")
-                                                .font(.system(size: 10, weight: .semibold))
-                                            Image(systemName: "arrow.up.forward.square")
-                                                .font(.system(size: 9, weight: .semibold))
-                                        }
-                                        .foregroundColor(Color.omniTextPrimary)
-                                        .padding(.horizontal, 9)
-                                        .frame(minHeight: 26)
-                                        .background(Color.omniAmber.opacity(0.22))
-                                        .clipShape(Capsule())
-                                        .overlay(
-                                            Capsule()
-                                                .stroke(Color.omniAmber.opacity(increaseContrast ? 0.85 : 0.55), lineWidth: increaseContrast ? 1.5 : 1)
-                                        )
-                                        .contentShape(Capsule())
-                                    }
-                                    .buttonStyle(OmniTactileButtonStyle())
-                                    .help("Open Groq Console to accept Orpheus model terms")
-                                    .accessibilityLabel("Accept Terms")
-                                    .accessibilityHint("Opens Groq Console in your browser to accept Orpheus model terms")
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(Color.omniAmber.opacity(0.12))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .stroke(Color.omniAmber.opacity(0.35), lineWidth: 1)
-                                )
-                                .accessibilityElement(children: .contain)
-                            }
-                        }
-                        
-                        // System Voice Selection (sorted Premium -> Enhanced -> Standard)
-                        let availableVoices = ackPlayer.fetchAvailableVoices()
-                        HStack {
-                            Text("System Voice")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color.omniTextSecondary)
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: {
-                                    if let savedId = ackPlayer.ttsConfig.selectedVoiceIdentifier,
-                                       availableVoices.contains(where: { $0.id == savedId }) {
-                                        return savedId
-                                    }
-                                    return "default"
-                                },
-                                set: {
-                                    var cfg = ackPlayer.ttsConfig
-                                    cfg.selectedVoiceIdentifier = ($0 == "default" ? nil : $0)
-                                    ackPlayer.updateTTSConfig(cfg)
-                                }
-                            )) {
-                                Text("Auto Best Natural Voice").tag("default")
-                                ForEach(availableVoices) { voice in
-                                    Text("\(voice.name) (\(voice.language) • \(voice.quality))").tag(voice.id)
-                                }
-                            }
-                            .pickerStyle(MenuPickerStyle())
-                            .frame(width: 220)
-                            .accessibilityLabel("System Voice")
-                            .accessibilityHint("Selects an installed offline Apple voice or automatically picks the highest quality natural voice")
-                        }
-                        
-                        // Speech Rate Slider
-                        HStack {
-                            Text("Speech Speed")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color.omniTextSecondary)
-                            Spacer()
-                            HStack(spacing: 6) {
-                                Text("Slow")
-                                    .font(.system(size: 9))
-                                    .foregroundColor(Color.omniTextMuted)
-                                Slider(
-                                    value: Binding(
-                                        get: { ackPlayer.ttsConfig.speechRate },
-                                        set: {
-                                            var cfg = ackPlayer.ttsConfig
-                                            cfg.speechRate = $0
-                                            ackPlayer.updateTTSConfig(cfg)
-                                        }
-                                    ),
-                                    in: 0.35...0.60,
-                                    step: 0.02
-                                )
-                                .frame(width: 120)
-                                .accessibilityLabel("Speech Speed")
-                                .accessibilityHint("Adjusts offline speech synthesis rate")
-                                Text("Fast")
-                                    .font(.system(size: 9))
-                                    .foregroundColor(Color.omniTextMuted)
-                            }
-                        }
-                        
-                        // Voice Preview, Apple Premium Voices Link & Active Provider Badge
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) {
-                                testVoiceButton
-                                downloadAppleVoicesButton
-                                Spacer(minLength: 4)
-                                ttsProviderReadoutBadge
-                            }
-                            
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) {
-                                    testVoiceButton
-                                    Spacer(minLength: 4)
-                                    downloadAppleVoicesButton
-                                }
-                                ttsProviderReadoutBadge
-                            }
-                        }
-                        .padding(.top, 2)
-                    }
-                    
-                    Divider()
-                        .background(Color.omniBorder)
-                    
-                    // Hardware DSP Echo Cancellation Toggle
-                    Toggle(isOn: Binding(
-                        get: { ackPlayer.ttsConfig.isEchoCancellationEnabled },
-                        set: {
-                            var cfg = ackPlayer.ttsConfig
-                            cfg.isEchoCancellationEnabled = $0
-                            ackPlayer.updateTTSConfig(cfg)
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Hardware Acoustic Echo Cancellation (AEC)")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(Color.omniTextPrimary)
-                            Text("macOS VoiceProcessingIO DSP prevents speaker bleed into microphone")
-                                .font(.system(size: 9.5))
-                                .foregroundColor(Color.omniTextMuted)
-                        }
-                    }
-                    .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
-                }
-                .minimalCard(padding: 14, cornerRadius: 10)
-                
-                // Cursor Dictation & Inline Rewrite Section
-                cursorDictationSection
-                
-                // Screen & Selection Context Section
-                screenContextSection
-                
-                // Notch Live Activities & Fullscreen Section
-                liveActivitiesSection
-                
-                // Bot-Free Meeting Notes & Local Archive Section
-                MeetingNotesSettingsSection()
-                
-                // System Controls & Window Tiling Section
-                systemAndWindowControlsSection
-                
-                // Smart Clipboard & Notch File Shelf Section
-                clipboardAndShelfSection
-                
-                // Shortcuts & File Automation Section
-                shortcutsAndFilesSection
-                
-                // Appearance Section
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "circle.righthalf.filled")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(Color.omniAccent)
-                    
-                    Text("COLOR SCHEME")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color.omniTextSecondary)
-                        .tracking(0.6)
-                }
-                
-                // Theme Selector Cards (System / Dark / Light)
-                HStack(spacing: 8) {
-                    ForEach(AppTheme.allCases) { theme in
-                        let isSelected = (themeManager.currentTheme == theme)
-                        Button(action: {
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
-                                themeManager.setTheme(theme)
-                            }
-                        }) {
-                            VStack(spacing: 7) {
-                                Image(systemName: theme.iconName)
-                                    .font(.system(size: 16, weight: .medium))
-                                    .foregroundColor(isSelected ? Color.omniAccent : Color.omniTextSecondary)
-                                
-                                Text(theme.displayName)
-                                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                                    .foregroundColor(isSelected ? Color.omniTextPrimary : Color.omniTextSecondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(
-                                isSelected
-                                    ? Color.omniAccent.opacity(0.12)
-                                    : Color.omniInputSurface
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(
-                                        isSelected
-                                            ? Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.60)
-                                            : (increaseContrast ? Color.omniBorderHover : Color.omniBorder),
-                                        lineWidth: (isSelected || increaseContrast) ? 1.5 : 1.0
-                                    )
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 8))
-                        .accessibilityLabel("\(theme.displayName) appearance")
-                        .accessibilityValue(isSelected ? "Selected" : "Available")
-                        .accessibilityHint(theme.description)
-                        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-                    }
-                }
-                
-                Text(themeManager.currentTheme.description)
-                    .font(.system(size: 11))
-                    .foregroundColor(Color.omniTextMuted)
-                    .padding(.top, 2)
             }
-            .minimalCard(padding: 14, cornerRadius: 10)
-            
-            // Intelligence Engine & AI Provider Hub
-            AIProviderSettingsSection()
-            
-            // Native Gmail REST + OAuth 2.0 PKCE Section
-            GmailSettingsSection()
-            
-            // Unified macOS TCC Permissions & Capabilities Hub
-            PermissionsHubSection()
-            
-            // Safety & Live Connectors Testing Section
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "shield.checkered")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(Color.omniAmber)
-                        .accessibilityHidden(true)
-                    
-                    Text("SAFETY & ACTION GATEWAY")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color.omniTextSecondary)
-                        .tracking(0.6)
-                }
-                
-                Text("Test the Zero-Trust confirmation modal for high-risk outbound actions.")
-                    .font(.system(size: 10))
-                    .foregroundColor(Color.omniTextMuted)
-                
-                Button(action: {
-                    closeSettings()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        Task {
-                            _ = try? await ActionHandler.shared.dispatchTool(
-                                named: "mail_send_message",
-                                arguments: [
-                                    "recipient": "recruiter@apple.com",
-                                    "subject": "Senior macOS Systems Architect Proposal",
-                                    "body": "Please review the attached privacy-preserving assistant architecture."
-                                ]
-                            )
-                        }
-                    }
-                }) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.shield.fill")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color.omniRed)
-                        Text("Trigger Test Confirmation Modal")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color.omniTextPrimary)
-                        Spacer()
-                        KeyboardShortcutBadge(shortcut: "TEST")
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(Color.omniInputSurface)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: increaseContrast ? 1.5 : 1.0)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 8))
-                .accessibilityLabel("Trigger Test Confirmation Modal")
-                .accessibilityHint("Simulates a high-risk mail send action to preview the authorization modal")
-            }
-            .minimalCard(padding: 14, cornerRadius: 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity)
-        }
-        .frame(minWidth: 440, idealWidth: 456, maxWidth: 520, minHeight: 480, idealHeight: 540, maxHeight: 640)
+        .frame(minWidth: 660, idealWidth: 720, maxWidth: 920, minHeight: 500, idealHeight: 580, maxHeight: 840)
         .background(Color.omniBackground.ignoresSafeArea())
         .preferredColorScheme(themeManager.currentTheme.colorScheme)
         .onAppear {
@@ -1427,6 +786,698 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             viewModel.refreshContextPermissions()
         }
+    }
+
+    private var settingsDetailHeader: some View {
+        HStack(spacing: 10) {
+            Image(systemName: selectedCategory.symbolName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(Color.omniAccent)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(selectedCategory.fullTitle)
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .foregroundColor(Color.omniTextPrimary)
+                Text(selectedCategory.subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(Color.omniTextMuted)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button(action: closeSettings) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundColor(Color.omniTextMuted)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(OmniTactileButtonStyle())
+            .help("Close Settings")
+            .accessibilityLabel("Close Settings")
+            .accessibilityHint("Closes the Settings and Customization window")
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private func detailContent(for category: SettingsCategory) -> some View {
+        switch category {
+        case .general:
+            colorSchemeSection
+            liveActivitiesSection
+        case .voice:
+            voiceWakeAndRecognitionSections
+            ttsOutputSection
+        case .aiProviders:
+            AIProviderSettingsSection()
+        case .productivity:
+            cursorDictationSection
+            screenContextSection
+            MeetingNotesSettingsSection()
+        case .automation:
+            systemAndWindowControlsSection
+            clipboardAndShelfSection
+            shortcutsAndFilesSection
+        case .privacy:
+            PermissionsHubSection()
+            GmailSettingsSection()
+            safetyGatewaySection
+        }
+    }
+
+    @ViewBuilder
+    private var voiceWakeAndRecognitionSections: some View {
+        // Voice Activation & Wake Word Section
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.and.mic")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                
+                Text("VOICE ACTIVATION & WAKE WORD")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            // Enable Wake Word Toggle
+            Toggle(isOn: $activationEngine.isWakeWordEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Always-On Wake Word (\"Nexus\")")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Hands-free voice trigger alongside ⌘⌥O hotkey")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            
+            if activationEngine.isWakeWordEnabled {
+                Divider()
+                    .background(Color.omniBorder)
+                
+                // Active Keyword Selection
+                HStack {
+                    Text("Wake Phrase")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { activationEngine.wakeDetector.config.activeKeyword },
+                        set: { activationEngine.setActiveKeywordPhrase($0) }
+                    )) {
+                        Text("Nexus").tag("NEXUS")
+                        Text("Hey Nexus").tag("HEY NEXUS")
+                        Text("Dhuli").tag("DHULI")
+                    }
+                    .pickerStyle(SegmentedPickerStyle())
+                    .frame(width: 200)
+                }
+                
+                // Sensitivity Selection
+                HStack {
+                    Text("Sensitivity")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { activationEngine.wakeDetector.config.sensitivity },
+                        set: { activationEngine.setWakeWordSensitivity($0) }
+                    )) {
+                        ForEach(WakeWordSensitivity.allCases, id: \.self) { sens in
+                            Text(sens.rawValue).tag(sens)
+                        }
+                    }
+                    .pickerStyle(SegmentedPickerStyle())
+                    .frame(width: 180)
+                }
+                
+                // Acknowledgment Sound Selection
+                HStack {
+                    Text("Spoken Reply")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                    Spacer()
+                    Picker("", selection: $ackPlayer.selectedPhrase) {
+                        ForEach(WakeAcknowledgementPlayer.AckPhrase.allCases, id: \.self) { phrase in
+                            Text(phrase.rawValue).tag(phrase)
+                        }
+                    }
+                    .pickerStyle(MenuPickerStyle())
+                    .frame(width: 120)
+                }
+                
+                // Randomize toggle
+                Toggle(isOn: $ackPlayer.randomizePhrase) {
+                    Text("Randomize Acknowledgement")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color.omniTextSecondary)
+                }
+                .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            }
+            
+            // Privacy disclosure note
+            Text("OmniDesk processes audio 100% locally in-memory for wake detection. Audio is never recorded to disk or sent to the cloud. macOS displays an orange dot in the menu bar when active.")
+                .font(.system(size: 9.5))
+                .foregroundColor(Color.omniTextMuted)
+                .lineSpacing(2)
+                .padding(.top, 2)
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+        
+        // Speech Recognition (STT) Section
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "captions.bubble.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                
+                Text("SPEECH RECOGNITION (STT)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            // Engine Picker
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Engine")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                    Text(whisperConfig.selectedEngine.summary)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(Color.omniTextMuted)
+                }
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { whisperConfig.selectedEngine },
+                    set: {
+                        whisperConfig.selectedEngine = $0
+                        WhisperKitEngine.shared.updateConfig(whisperConfig)
+                    }
+                )) {
+                    ForEach(SpeechEngineType.allCases) { engine in
+                        Text(engine.rawValue).tag(engine)
+                    }
+                }
+                .pickerStyle(MenuPickerStyle())
+                .frame(width: 220)
+            }
+            
+            if whisperConfig.selectedEngine == .whisperKit {
+                Divider()
+                    .background(Color.omniBorder)
+                
+                // Whisper Model Size
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Model Tier")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Color.omniTextSecondary)
+                        Text(whisperConfig.modelTier.description)
+                            .font(.system(size: 9.5))
+                            .foregroundColor(Color.omniTextMuted)
+                    }
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { whisperConfig.modelTier },
+                        set: {
+                            whisperConfig.modelTier = $0
+                            WhisperKitEngine.shared.updateConfig(whisperConfig)
+                            whisperModelManager.refreshStatus()
+                        }
+                    )) {
+                        ForEach(WhisperModelTier.allCases) { tier in
+                            Text(tier.displayName).tag(tier)
+                        }
+                    }
+                    .pickerStyle(MenuPickerStyle())
+                    .frame(width: 200)
+                }
+
+                WhisperKitWeightsManagerRow(selectedTier: whisperConfig.modelTier)
+                
+                // Whisper Language Option
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Language Target")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Color.omniTextSecondary)
+                        Text("Select Auto for seamless Hinglish code-switching")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(Color.omniTextMuted)
+                    }
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { whisperConfig.languageOption },
+                        set: {
+                            whisperConfig.languageOption = $0
+                            WhisperKitEngine.shared.updateConfig(whisperConfig)
+                        }
+                    )) {
+                        ForEach(WhisperLanguageOption.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .pickerStyle(MenuPickerStyle())
+                    .frame(width: 200)
+                }
+                
+                // Fallback toggle
+                Toggle(isOn: Binding(
+                    get: { whisperConfig.fallbackToSystemSpeech },
+                    set: {
+                        whisperConfig.fallbackToSystemSpeech = $0
+                        WhisperKitEngine.shared.updateConfig(whisperConfig)
+                    }
+                )) {
+                    Text("Fallback to System Speech if Unparsed")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color.omniTextSecondary)
+                }
+                .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            }
+            
+            // Offline privacy disclosure
+            HStack(spacing: 5) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniAccent)
+                    .accessibilityHidden(true)
+                Text(whisperConfig.selectedEngine == .whisperKit
+                     ? (whisperModelManager.downloadedTiers.contains(whisperConfig.modelTier) || WhisperKitEngine.shared.hasModelWeightsLoaded
+                        ? "100% On-Device: Audio is tokenized in local RAM via Apple Neural Engine (ANE). Zero bytes sent to cloud."
+                        : "Local Whisper weights not downloaded yet — automatically using Apple System Speech until downloaded above.")
+                     : "Native Apple Speech recognition active. On-device or Siri dictation depending on macOS locale availability.")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color.omniTextMuted)
+                    .lineSpacing(2)
+            }
+            .padding(.top, 2)
+            .accessibilityElement(children: .combine)
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+
+    private var ttsOutputSection: some View {
+        // Audio & Voice Output (TTS) Section
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "speaker.wave.2.bubble.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                
+                Text("AUDIO & VOICE OUTPUT (TTS)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            // Dynamic Voice Feedback Toggle
+            Toggle(isOn: Binding(
+                get: { ackPlayer.ttsConfig.isVoiceFeedbackEnabled },
+                set: {
+                    var cfg = ackPlayer.ttsConfig
+                    cfg.isVoiceFeedbackEnabled = $0
+                    ackPlayer.updateTTSConfig(cfg)
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Spoken Task Feedback")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("Vocalizes action results and task confirmations aloud")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.omniTextMuted)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+            
+            if ackPlayer.ttsConfig.isVoiceFeedbackEnabled {
+                Divider()
+                    .background(Color.omniBorder)
+                
+                if providerManager.config.offlineLocalOnlyMode {
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(Color.omniEmerald)
+                            .accessibilityHidden(true)
+                        Text("Offline Local Lock active — voice feedback uses 100% offline Apple Natural speech instead of Groq Orpheus.")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(Color.omniEmerald)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+
+                // Voice Engine Picker (Auto / Groq Orpheus / Apple Natural)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Voice Engine")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Color.omniTextSecondary)
+                        Text(ttsProviderModeSummary(ackPlayer.ttsConfig.providerMode))
+                            .font(.system(size: 9.5))
+                            .foregroundColor(Color.omniTextMuted)
+                    }
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { ackPlayer.ttsConfig.providerMode },
+                        set: {
+                            var cfg = ackPlayer.ttsConfig
+                            cfg.providerMode = $0
+                            ackPlayer.updateTTSConfig(cfg)
+                        }
+                    )) {
+                        ForEach(TTSProviderMode.allCases) { mode in
+                            Text(ttsProviderModeLabel(mode)).tag(mode)
+                        }
+                    }
+                    .pickerStyle(MenuPickerStyle())
+                    .frame(width: 220)
+                    .accessibilityLabel("Voice Engine")
+                    .accessibilityHint("Selects between Groq Orpheus neural voice, offline Apple natural voice, or automatic fallback")
+                }
+                
+                if ackPlayer.ttsConfig.providerMode != .appleSystem {
+                    // Orpheus Persona Picker
+                    HStack {
+                        Text("Orpheus Persona")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Color.omniTextSecondary)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: {
+                                let current = ackPlayer.ttsConfig.orpheusVoiceName
+                                return TTSVoiceConfig.defaultOrpheusVoices.contains(current) ? current : "troy"
+                            },
+                            set: {
+                                var cfg = ackPlayer.ttsConfig
+                                cfg.orpheusVoiceName = $0
+                                ackPlayer.updateTTSConfig(cfg)
+                            }
+                        )) {
+                            ForEach(TTSVoiceConfig.defaultOrpheusVoices, id: \.self) { voice in
+                                Text(voice.capitalized).tag(voice)
+                            }
+                        }
+                        .pickerStyle(MenuPickerStyle())
+                        .frame(width: 220)
+                        .accessibilityLabel("Orpheus Persona")
+                        .accessibilityHint("Selects the Groq Orpheus speaking voice persona")
+                    }
+                    
+                    if ackPlayer.orpheusTermsRequired {
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(Color.omniAmber)
+                            
+                            Text("Accept Groq Orpheus terms once in Groq Console to activate cloud neural speech. Apple Natural is used meanwhile.")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(Color.omniTextSecondary)
+                                .lineSpacing(1.5)
+                                .fixedSize(horizontal: false, vertical: true)
+                            
+                            Spacer(minLength: 4)
+                            
+                            Button(action: openOrpheusTermsConsole) {
+                                HStack(spacing: 3) {
+                                    Text("Accept Terms")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Image(systemName: "arrow.up.forward.square")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .foregroundColor(Color.omniTextPrimary)
+                                .padding(.horizontal, 9)
+                                .frame(minHeight: 26)
+                                .background(Color.omniAmber.opacity(0.22))
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(Color.omniAmber.opacity(increaseContrast ? 0.85 : 0.55), lineWidth: increaseContrast ? 1.5 : 1)
+                                )
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(OmniTactileButtonStyle())
+                            .help("Open Groq Console to accept Orpheus model terms")
+                            .accessibilityLabel("Accept Terms")
+                            .accessibilityHint("Opens Groq Console in your browser to accept Orpheus model terms")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.omniAmber.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color.omniAmber.opacity(0.35), lineWidth: 1)
+                        )
+                        .accessibilityElement(children: .contain)
+                    }
+                }
+                
+                // System Voice Selection (sorted Premium -> Enhanced -> Standard)
+                let availableVoices = ackPlayer.fetchAvailableVoices()
+                HStack {
+                    Text("System Voice")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: {
+                            if let savedId = ackPlayer.ttsConfig.selectedVoiceIdentifier,
+                               availableVoices.contains(where: { $0.id == savedId }) {
+                                return savedId
+                            }
+                            return "default"
+                        },
+                        set: {
+                            var cfg = ackPlayer.ttsConfig
+                            cfg.selectedVoiceIdentifier = ($0 == "default" ? nil : $0)
+                            ackPlayer.updateTTSConfig(cfg)
+                        }
+                    )) {
+                        Text("Auto Best Natural Voice").tag("default")
+                        ForEach(availableVoices) { voice in
+                            Text("\(voice.name) (\(voice.language) • \(voice.quality))").tag(voice.id)
+                        }
+                    }
+                    .pickerStyle(MenuPickerStyle())
+                    .frame(width: 220)
+                    .accessibilityLabel("System Voice")
+                    .accessibilityHint("Selects an installed offline Apple voice or automatically picks the highest quality natural voice")
+                }
+                
+                // Speech Rate Slider
+                HStack {
+                    Text("Speech Speed")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.omniTextSecondary)
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Text("Slow")
+                            .font(.system(size: 9))
+                            .foregroundColor(Color.omniTextMuted)
+                        Slider(
+                            value: Binding(
+                                get: { ackPlayer.ttsConfig.speechRate },
+                                set: {
+                                    var cfg = ackPlayer.ttsConfig
+                                    cfg.speechRate = $0
+                                    ackPlayer.updateTTSConfig(cfg)
+                                }
+                            ),
+                            in: 0.35...0.60,
+                            step: 0.02
+                        )
+                        .frame(width: 120)
+                        .accessibilityLabel("Speech Speed")
+                        .accessibilityHint("Adjusts offline speech synthesis rate")
+                        Text("Fast")
+                            .font(.system(size: 9))
+                            .foregroundColor(Color.omniTextMuted)
+                    }
+                }
+                
+                // Voice Preview, Apple Premium Voices Link & Active Provider Badge
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        testVoiceButton
+                        downloadAppleVoicesButton
+                        Spacer(minLength: 4)
+                        ttsProviderReadoutBadge
+                    }
+                    
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            testVoiceButton
+                            Spacer(minLength: 4)
+                            downloadAppleVoicesButton
+                        }
+                        ttsProviderReadoutBadge
+                    }
+                }
+                .padding(.top, 2)
+            }
+            
+            Divider()
+                .background(Color.omniBorder)
+            
+            // Hardware DSP Echo Cancellation Toggle
+            Toggle(isOn: Binding(
+                get: { ackPlayer.ttsConfig.isEchoCancellationEnabled },
+                set: {
+                    var cfg = ackPlayer.ttsConfig
+                    cfg.isEchoCancellationEnabled = $0
+                    ackPlayer.updateTTSConfig(cfg)
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Hardware Acoustic Echo Cancellation (AEC)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Text("macOS VoiceProcessingIO DSP prevents speaker bleed into microphone")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(Color.omniTextMuted)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color.omniAccent))
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+
+    private var colorSchemeSection: some View {
+        // Appearance Section
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "circle.righthalf.filled")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAccent)
+                
+                Text("COLOR SCHEME")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            // Theme Selector Cards (System / Dark / Light)
+            HStack(spacing: 8) {
+                ForEach(AppTheme.allCases) { theme in
+                    let isSelected = (themeManager.currentTheme == theme)
+                    Button(action: {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+                            themeManager.setTheme(theme)
+                        }
+                    }) {
+                        VStack(spacing: 7) {
+                            Image(systemName: theme.iconName)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundColor(isSelected ? Color.omniAccent : Color.omniTextSecondary)
+                            
+                            Text(theme.displayName)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(isSelected ? Color.omniTextPrimary : Color.omniTextSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(
+                            isSelected
+                                ? Color.omniAccent.opacity(0.12)
+                                : Color.omniInputSurface
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(
+                                    isSelected
+                                        ? Color.omniAccent.opacity(increaseContrast ? 0.90 : 0.60)
+                                        : (increaseContrast ? Color.omniBorderHover : Color.omniBorder),
+                                    lineWidth: (isSelected || increaseContrast) ? 1.5 : 1.0
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 8))
+                    .accessibilityLabel("\(theme.displayName) appearance")
+                    .accessibilityValue(isSelected ? "Selected" : "Available")
+                    .accessibilityHint(theme.description)
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+            
+            Text(themeManager.currentTheme.description)
+                .font(.system(size: 11))
+                .foregroundColor(Color.omniTextMuted)
+                .padding(.top, 2)
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
+    }
+
+    private var safetyGatewaySection: some View {
+        // Safety & Live Connectors Testing Section
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "shield.checkered")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.omniAmber)
+                    .accessibilityHidden(true)
+                
+                Text("SAFETY & ACTION GATEWAY")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color.omniTextSecondary)
+                    .tracking(0.6)
+            }
+            
+            Text("Test the Zero-Trust confirmation modal for high-risk outbound actions.")
+                .font(.system(size: 10))
+                .foregroundColor(Color.omniTextMuted)
+            
+            Button(action: {
+                closeSettings()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    Task {
+                        _ = try? await ActionHandler.shared.dispatchTool(
+                            named: "mail_send_message",
+                            arguments: [
+                                "recipient": "recruiter@apple.com",
+                                "subject": "Senior macOS Systems Architect Proposal",
+                                "body": "Please review the attached privacy-preserving assistant architecture."
+                            ]
+                        )
+                    }
+                }
+            }) {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color.omniRed)
+                    Text("Trigger Test Confirmation Modal")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color.omniTextPrimary)
+                    Spacer()
+                    KeyboardShortcutBadge(shortcut: "TEST")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.omniInputSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(increaseContrast ? Color.omniBorderHover : Color.omniBorder, lineWidth: increaseContrast ? 1.5 : 1.0)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(OmniTactileButtonStyle(focusCornerRadius: 8))
+            .accessibilityLabel("Trigger Test Confirmation Modal")
+            .accessibilityHint("Simulates a high-risk mail send action to preview the authorization modal")
+        }
+        .minimalCard(padding: 14, cornerRadius: 10)
     }
     
     private var testVoiceButton: some View {

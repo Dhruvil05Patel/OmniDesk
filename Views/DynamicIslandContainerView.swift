@@ -2526,88 +2526,20 @@ extension AgentToolTraceStep {
     }
 }
 
-/// Reusable horizontal capsule strip summarizing tool execution steps across HUD and Dashboard surfaces.
+/// Reusable horizontal workflow node strip summarizing tool execution steps across HUD and Dashboard surfaces.
 struct AgentToolTraceStrip: View {
     enum Style {
         case dynamicIsland
         case dashboard
-        
-        var labelColor: Color {
-            switch self {
-            case .dynamicIsland: return DynamicIslandPalette.textPrimary
-            case .dashboard: return Color.omniTextPrimary
-            }
-        }
-        
-        var durationColor: Color {
-            switch self {
-            case .dynamicIsland: return DynamicIslandPalette.textMuted
-            case .dashboard: return Color.omniTextSecondary
-            }
-        }
-        
-        func pillFill(success: Bool) -> Color {
-            if !success {
-                return Color.omniRed.opacity(self == .dynamicIsland ? 0.14 : 0.10)
-            }
-            switch self {
-            case .dynamicIsland: return DynamicIslandPalette.controlFill
-            case .dashboard: return Color.omniPillBackground
-            }
-        }
-        
-        func pillStroke(success: Bool, increaseContrast: Bool = false) -> Color {
-            if !success {
-                return Color.omniRed.opacity(increaseContrast ? 0.85 : 0.45)
-            }
-            switch self {
-            case .dynamicIsland:
-                return increaseContrast ? DynamicIslandPalette.highContrastInputStroke : DynamicIslandPalette.inputStroke
-            case .dashboard:
-                return increaseContrast ? Color.omniBorderHover : Color.omniBorder
-            }
-        }
     }
-    
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     let steps: [AgentToolTraceStep]
     let style: Style
-    
+
     var body: some View {
-        let increaseContrast = (colorSchemeContrast == .increased)
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(steps) { step in
-                    HStack(spacing: 5) {
-                        Image(systemName: step.success ? "checkmark.circle.fill" : "xmark.circle.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(step.success ? Color.omniEmerald : Color.omniRed)
-                        
-                        Text(step.readableConnectorLabel)
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundColor(style.labelColor)
-                            .lineLimit(1)
-                        
-                        Text(step.formattedDurationText)
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .foregroundColor(style.durationColor)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(style.pillFill(success: step.success))
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(style.pillStroke(success: step.success, increaseContrast: increaseContrast), lineWidth: increaseContrast ? 1.5 : 1)
-                    )
-                    .help("\(step.toolName) — \(step.summary)")
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(step.readableConnectorLabel), \(step.success ? "succeeded" : "failed") in \(step.formattedDurationText)")
-                    .accessibilityHint(step.summary)
-                }
-            }
-            .padding(.vertical, 1)
-        }
+        ObsidianNodeTraceStrip(
+            steps: steps,
+            style: style == .dynamicIsland ? .dynamicIsland : .dashboard
+        )
     }
 }
