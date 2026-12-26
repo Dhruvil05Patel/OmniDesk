@@ -34,8 +34,8 @@ Speak, dictate, manage windows and files, capture bot-free meeting notes, and co
 
 2. **Configure optional default API key** *(or add keys later in **Settings → AI & Providers**)*
    ```bash
-   cp Secrets.template.xcconfig Secrets.xcconfig
-   # Edit Secrets.xcconfig and set GROQ_API_KEY, then link it in Xcode project configurations if desired
+   echo 'GROQ_API_KEY = gsk_your_actual_groq_key_here' > Secrets.xcconfig
+   # Link Secrets.xcconfig in Xcode project configurations if desired (gitignored)
    ```
 
 3. **Build & launch**
@@ -74,4 +74,4 @@ Speak, dictate, manage windows and files, capture bot-free meeting notes, and co
 OmniDesk keeps sensitive data on your Mac by default: wake-word detection runs in memory, clipboard history is encrypted with CryptoKit `AES.GCM`, keys & OAuth tokens live strictly in macOS Keychain, and external content is boundary-tagged before reaching any model.
 
 - Architecture, compiler flags, connector map, and multi-agent contributor rules live in [`AGENTS.md`](AGENTS.md).
-- See [`Secrets.template.xcconfig`](Secrets.template.xcconfig) for environment template defaults.
+- In-depth guides live in [`docs/`](docs/README.md): [`Architecture & Features`](docs/ARCHITECTURE.md) · [`Repository File Map`](docs/FILE_MAP.md) · [`Setup & Shortcuts`](docs/SETUP_AND_SHORTCUTS.md) · [`Roadmap`](docs/ROADMAP.md).
