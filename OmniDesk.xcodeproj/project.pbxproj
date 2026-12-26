@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A119CEEF309117EC003CFC07 /* Secrets.xcconfig in Resources */ = {isa = PBXBuildFile; fileRef = A119CEEE309117EC003CFC07 /* Secrets.xcconfig */; };
 		A1BBBC7E2F7B05D0001216C9 /* OmniDeskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1BBBC7D2F7B05D0001216C9 /* OmniDeskApp.swift */; };
 		A1BBBC802F7B05D0001216C9 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1BBBC7F2F7B05D0001216C9 /* DashboardView.swift */; };
 		A1BBBCAD2F7B1F77001216C9 /* VoiceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1BBBCAC2F7B1F6D001216C9 /* VoiceView.swift */; };
@@ -393,7 +392,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A119CEEF309117EC003CFC07 /* Secrets.xcconfig in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -597,7 +595,6 @@
 		};
 		A1BBBC9E2F7B05D2001216C9 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = A119CEEE309117EC003CFC07 /* Secrets.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -662,7 +659,6 @@
 		};
 		A1BBBC9F2F7B05D2001216C9 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = A119CEEE309117EC003CFC07 /* Secrets.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;

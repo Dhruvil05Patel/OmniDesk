@@ -39,8 +39,6 @@
 			</array>
 		</dict>
 	</array>
-	<key>GROQ_API_KEY</key>
-	<string>$(GROQ_API_KEY)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
